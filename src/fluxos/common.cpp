@@ -225,8 +225,9 @@ bool add_meteo(
                     (*ds.h0)(irow,icol) = (*ds.h)(irow,icol);
 
                     // Calc mass balance for all chemcicals
-                    if (ds.ade_solver == true && hp!=0.0f)
+                    if (ds.ade_solver == true && (*ds.h)(irow,icol) > 0.0f)
                     {
+                        // a dry cell receives only input water: it takes the input concentration
                         for (int ichem=0;ichem<nchem;ichem++){
                             (*ds.conc_SW)[ichem](irow,icol)=((*ds.conc_SW)[ichem](irow,icol)*hp
                                                     + (meteoi * meteo_conci[ichem])
@@ -298,7 +299,7 @@ try{
         (*ds.h0)(irow,icol) = (*ds.h)(irow,icol);
 
         // Calc mass balance for all chemcicals
-        if (ds.ade_solver == true && hp!=0.0f)
+        if (ds.ade_solver == true && (*ds.h)(irow,icol) > 0.0f)
         {
             for (int ichem=0;ichem<nchem;ichem++){
                 (*ds.conc_SW)[ichem](irow,icol)=((*ds.conc_SW)[ichem](irow,icol)*hp
