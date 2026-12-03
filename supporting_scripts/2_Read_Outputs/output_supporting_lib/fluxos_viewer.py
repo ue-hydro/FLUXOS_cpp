@@ -2155,22 +2155,33 @@ def export_video(dem, meta, results, mesh_type, variable, clim,
 #  ADVECTED PARTICLE TRAIL VIDEO EXPORT  (earth.nullschool style)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _hud_scale():
+    """Optional overlay scale (env FLUXOS_HUD_SCALE, default 1) for videos shown small."""
+    try:
+        return max(0.5, float(os.environ.get("FLUXOS_HUD_SCALE", "1")))
+    except ValueError:
+        return 1.0
+
+
 def _draw_colorbar_advected(pil_img, vel_scale, width=200, height=18, margin=12):
     """Draw a speed colorbar (blue→cyan→white→yellow) for advected mode."""
     draw = ImageDraw.Draw(pil_img, "RGBA")
     img_w, img_h = pil_img.size
-    font = _get_font(14)
+    k = _hud_scale()
+    width, height, margin = int(width * k), int(height * k), int(margin * k)
+    font = _get_font(int(14 * k))
 
     x0 = img_w - width - margin
     y0 = img_h - height - margin - 20
     x1 = x0 + width
 
     # Background panel
-    draw.rectangle([x0 - 6, y0 - 22, x1 + 6, img_h - margin + 6],
+    y0 = img_h - height - margin - int(20 * k)
+    draw.rectangle([x0 - 6, y0 - int(22 * k), x1 + 6, img_h - margin + 6],
                     fill=(0, 0, 0, 180))
 
     # Title
-    draw.text((x0, y0 - 18), "Flow speed (m/s)",
+    draw.text((x0, y0 - int(18 * k)), "Flow speed (m/s)",
               fill=(180, 210, 255, 220), font=font)
 
     # Gradient bar
@@ -2182,10 +2193,10 @@ def _draw_colorbar_advected(pil_img, vel_scale, width=200, height=18, margin=12)
                   fill=(r, g, b, 220))
 
     # Labels
-    small_font = _get_font(12)
+    small_font = _get_font(int(12 * k))
     draw.text((x0, y0 + height + 2), "0",
               fill=(180, 210, 255, 200), font=small_font)
-    draw.text((x1 - 40, y0 + height + 2), f"{vel_scale:.2f}",
+    draw.text((x1 - int(40 * k), y0 + height + 2), f"{vel_scale:.2f}",
               fill=(180, 210, 255, 200), font=small_font)
 
 
@@ -2287,7 +2298,7 @@ def export_video_advected(dem, meta, results, mesh_type, variable, clim,
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
 
-    font = _get_font(max(16, int(out_h / 40)))
+    font = _get_font(int(max(16, int(out_h / 40)) * _hud_scale()))
 
     print(f"  Rendering frames...")
     for frame_i in range(total_frames):
