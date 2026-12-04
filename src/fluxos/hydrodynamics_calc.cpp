@@ -27,6 +27,7 @@
 #include "hydrodynamics_calc.h"
 #include "mpi_domain.h"
 #include "solver_core.h"
+#include "rebalance.h"
 
 // Raw-pointer view of the regular-mesh state for the shared solver core.
 fx::Grid make_grid(GlobVar& ds)
@@ -86,7 +87,8 @@ struct TileSet {
     unsigned int NROWS = 0, NCOLS = 0;
     std::vector<unsigned char> w1, w2, wnew, touched, act;
     std::vector<unsigned int> list;
-    unsigned long long steps = 0;
+    unsigned long long steps = 0;     // steps since the last (re)build
+    unsigned long long stat_steps = 0;
     double active_sum = 0.0;          // sum of active fractions (statistics)
 };
 TileSet T;
@@ -112,6 +114,8 @@ inline void for_tile(unsigned int k, Op op) {
 
 void tiles_prepare(GlobVar& ds)
 {
+    const unsigned long long keep_steps = T.stat_steps;
+    const double keep_sum = T.active_sum;
     T = TileSet();
     T.NROWS = static_cast<unsigned int>(ds.NROWS);
     T.NCOLS = static_cast<unsigned int>(ds.NCOLS);
@@ -137,6 +141,9 @@ void tiles_prepare(GlobVar& ds)
     T.list.resize(nt);
     for (size_t k = 0; k < nt; k++) T.list[k] = static_cast<unsigned int>(k);
     T.ready = true;
+    // statistics continue across a rebalance; all tiles active for 2 steps
+    T.stat_steps = keep_steps;
+    T.active_sum = keep_sum;
 }
 
 void tiles_begin_step(GlobVar& ds)
@@ -180,11 +187,17 @@ void tiles_begin_step(GlobVar& ds)
         if (T.act[k]) T.list.push_back(static_cast<unsigned int>(k));
     T.active_sum += static_cast<double>(T.list.size()) / static_cast<double>(nt);
     T.steps++;
+    T.stat_steps++;
+}
+
+std::vector<double> tiles_column_weights_cpu(unsigned int ncols)
+{
+    return column_weights_from_tiles(T.act.data(), T.ntr, T.ntc, T.TC, ncols);
 }
 
 double tiles_mean_active_fraction()
 {
-    return T.steps ? T.active_sum / static_cast<double>(T.steps) : 1.0;
+    return T.stat_steps ? T.active_sum / static_cast<double>(T.stat_steps) : 1.0;
 }
 
 // ---------------------------------------------------------------------------

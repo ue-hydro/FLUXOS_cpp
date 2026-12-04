@@ -100,6 +100,8 @@ public:
     void upload_forcing_fields(GlobVar& ds);
     // Fields read by the CPU advection-dispersion solver.
     void download_ade_fields(GlobVar& ds);
+    // Every evolving field (before the strips are rebalanced).
+    void download_all(GlobVar& ds);
 
     // Constants that change every step.
     void update_scalars(GlobVar& ds);

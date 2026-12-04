@@ -115,6 +115,9 @@ public:
     unsigned int col_offset = 0;
     unsigned int icol_edge_w = 1, icol_edge_e = 0;
     bool owns_inflow = true;                          // this rank holds the inflow cell
+    unsigned long inflow_ncol_global = 0;             // inflow column, global index
+    // stage-boundary cells, global indices (every rank; local lists derived)
+    std::vector<unsigned int> wl_g_irow, wl_g_icol, wl_g_irow_in, wl_g_icol_in;
     float gacc = 9.80665,                           // gravitational acceleration 
         cfl,                                        // Courant condition
         cvdef, nuem;                                // for turbulence calc; nuem is molecular viscosity   

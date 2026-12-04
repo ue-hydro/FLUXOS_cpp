@@ -502,13 +502,31 @@ double gpu_k_max_dh(CudaGridData& c)
     return r[1];
 }
 
+namespace {
+double g_frac_sum = 0.0;          // banked sum of per-step active fractions
+unsigned long long g_frac_steps = 0;
+}
+
+void cuda_tiles_stats_flush(const CudaGridData& c)
+{
+    if (c.tile_steps == 0 || c.ntiles == 0) return;
+    unsigned long long n = 0;
+    CUDA_CHECK(cudaMemcpy(&n, c.d_active_count, sizeof(n), cudaMemcpyDeviceToHost));
+    g_frac_sum += static_cast<double>(n) / static_cast<double>(c.ntiles);
+    g_frac_steps += c.tile_steps;
+}
+
 double cuda_tiles_mean_active_fraction()
 {
-    if (!g_last || g_last->tile_steps == 0 || g_last->ntiles == 0) return 1.0;
-    unsigned long long n = 0;
-    CUDA_CHECK(cudaMemcpy(&n, g_last->d_active_count, sizeof(n), cudaMemcpyDeviceToHost));
-    return static_cast<double>(n) /
-           (static_cast<double>(g_last->tile_steps) * static_cast<double>(g_last->ntiles));
+    double sum = g_frac_sum;
+    unsigned long long steps = g_frac_steps;
+    if (g_last && g_last->tile_steps && g_last->ntiles) {
+        unsigned long long n = 0;
+        CUDA_CHECK(cudaMemcpy(&n, g_last->d_active_count, sizeof(n), cudaMemcpyDeviceToHost));
+        sum += static_cast<double>(n) / static_cast<double>(g_last->ntiles);
+        steps += g_last->tile_steps;
+    }
+    return steps ? sum / static_cast<double>(steps) : 1.0;
 }
 
 #endif // USE_CUDA

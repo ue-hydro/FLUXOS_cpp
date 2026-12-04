@@ -22,6 +22,7 @@
 #ifdef USE_CUDA
 
 #include <fstream>
+#include <vector>
 
 #include "GlobVar.h"
 #include "cuda_memory.h"
@@ -51,6 +52,12 @@ double gpu_max_dh(CudaMemoryManager& cm);
 
 // Results to the host copy before write_results.
 void gpu_download_output(GlobVar& ds, CudaMemoryManager& cm);
+
+// Load balancing: work per column from the active tiles; full state to the
+// host before the strips move; rebuild the GPU arrays after.
+std::vector<double> gpu_column_weights(GlobVar& ds, CudaMemoryManager& cm);
+void gpu_download_all(GlobVar& ds, CudaMemoryManager& cm);
+void gpu_reinit(GlobVar& ds, CudaMemoryManager& cm, std::ofstream& log);
 
 #endif // USE_CUDA
 #endif // GPU_STEP_H_INCLUDED

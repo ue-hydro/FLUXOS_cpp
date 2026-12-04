@@ -61,6 +61,12 @@ public:
     // Returns false if a rank would get fewer than 2 columns.
     bool partition(size_t ncols_global_, const std::vector<double>& weights = {});
 
+    // Weighted strip boundaries for `nranks` ranks: every strip gets at least
+    // 2 and at most max_cols columns (memory cap). Pure function.
+    static void weighted_partition(size_t ncols, int nranks, const std::vector<double>& w,
+                                   size_t max_cols, std::vector<unsigned int>& ncols_out,
+                                   std::vector<unsigned int>& offset_out);
+
     // One strip holding all columns (serial build, or a triangular-mesh run
     // where the regular grid is not decomposed).
     void single(size_t ncols_global_);

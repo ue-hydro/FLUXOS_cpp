@@ -61,6 +61,7 @@ using json = nlohmann::json;
 #include "write_results.h"
 #include "mpi_domain.h"
 #include "domain_setup.h"
+#include "rebalance.h"
 
 #ifdef USE_CUDA
 #include "cuda_memory.h"
@@ -475,6 +476,9 @@ int main(int argc, char* argv[])
     // #######################################################
     bool steady_state_reached = false;
 
+    // Strip load balancing (MPI / multi-GPU), see rebalance.h
+    const RebalanceConfig rb_cfg = RebalanceConfig::from_env();
+
     // Performance counters (printed at the end of the run)
     const auto perf_t0 = std::chrono::steady_clock::now();
     double perf_output_s = 0.0;
@@ -682,6 +686,20 @@ int main(int argc, char* argv[])
             }
 #endif
 
+            // Load balancing of the strips (MPI / multi-GPU)
+            if (split && rb_cfg.every > 0 && (it % rb_cfg.every) == 0) {
+#ifdef USE_CUDA
+                const std::vector<double> w = gpu_column_weights(ds, cuda_mem);
+                if (rebalance_strips(ds, w, rb_cfg, logFLUXOSfile,
+                                     [&]() { gpu_download_all(ds, cuda_mem); }))
+                    gpu_reinit(ds, cuda_mem, logFLUXOSfile);
+#else
+                const std::vector<double> w = tiles_column_weights_cpu(static_cast<unsigned int>(ds.NCOLS));
+                if (rebalance_strips(ds, w, rb_cfg, logFLUXOSfile, []() {}))
+                    tiles_prepare(ds);
+#endif
+            }
+
 #ifdef USE_TRIMESH
             } // end regular mesh solvers
 #endif
@@ -839,19 +857,20 @@ int main(int argc, char* argv[])
     {
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - perf_t0).count();
         const double ncells = static_cast<double>(ds.NROWS) * static_cast<double>(ds.NCOLS_global ? ds.NCOLS_global : ds.NCOLS);
+#ifdef USE_CUDA
+        const double frac_local = cuda_tiles_mean_active_fraction();
+#else
+        const double frac_local = tiles_mean_active_fraction();
+#endif
+        // mean over the strips (ranks)
+        const double frac_mean = mpi_domain.global_sum(frac_local) / mpi_domain.size;
         if (is_root && !use_trimesh_flag_for_perf(ds)) {
             char buf[400];
             std::snprintf(buf, sizeof(buf),
                 "Performance: %llu steps | %.0f cells | wall %.2f s (output %.2f s) | %.1f Mcell-steps/s | ranks %d | active tiles %.1f%%",
                 perf_steps, ncells, wall, perf_output_s,
                 ncells * static_cast<double>(perf_steps) / std::max(wall - perf_output_s, 1e-9) / 1e6,
-                mpi_domain.size,
-#ifdef USE_CUDA
-                100.0 * cuda_tiles_mean_active_fraction()
-#else
-                100.0 * tiles_mean_active_fraction()
-#endif
-                );
+                mpi_domain.size, 100.0 * frac_mean);
             std::cout << buf << std::endl;
             logFLUXOSfile << buf << "\n";
         }

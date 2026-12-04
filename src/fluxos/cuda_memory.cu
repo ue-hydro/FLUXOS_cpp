@@ -239,6 +239,15 @@ void CudaMemoryManager::upload_forcing_fields(GlobVar& ds)
     cuda_copy_h2d(g.d_wl_vol, v, sizeof(v));
 }
 
+void CudaMemoryManager::download_all(GlobVar& ds)
+{
+    CudaGridData& g = grid;
+    download_output(ds);   // z h qx qy us twet fe1 fn1 ldry h0 soil, BC volumes
+    down(*ds.fe_2, g.d_fe2); down(*ds.fe_3, g.d_fe3);
+    down(*ds.fn_2, g.d_fn2); down(*ds.fn_3, g.d_fn3);
+    down(*ds.ldry_prev, g.d_ldry_prev);
+}
+
 void CudaMemoryManager::download_ade_fields(GlobVar& ds)
 {
     CudaGridData& g = grid;

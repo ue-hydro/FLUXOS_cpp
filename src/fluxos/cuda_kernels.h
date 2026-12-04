@@ -58,6 +58,8 @@ double gpu_k_max_dh(CudaGridData& g);
 
 // Mean fraction of active tiles over the run (statistics)
 double cuda_tiles_mean_active_fraction();
+// Bank the statistics of g before its arrays are rebuilt (rebalance)
+void cuda_tiles_stats_flush(const CudaGridData& g);
 
 #endif // USE_CUDA
 #endif // CUDA_KERNELS_H_INCLUDED

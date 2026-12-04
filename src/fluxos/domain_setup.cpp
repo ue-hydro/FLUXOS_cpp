@@ -37,6 +37,43 @@ void setup_serial_domain(GlobVar& ds)
     ds.owns_inflow = true;
 }
 
+void apply_strip_layout(GlobVar& ds)
+{
+    const MPIDomain& d = mpi_domain;
+    const size_t off = d.offset();
+    const unsigned int nloc = d.ncols();
+    ds.NCOLS = nloc;
+    ds.MCOLS = nloc + 2;
+    ds.col_offset = static_cast<unsigned int>(off);
+    ds.icol_edge_w = (d.west < 0) ? 1u : 0u;
+    ds.icol_edge_e = (d.east < 0) ? nloc : 0u;
+
+    // Inflow cell: owned by the rank whose strip holds it (rank 0 also takes
+    // column 0 and the last rank column NCOLS + 1, as the serial code would).
+    const unsigned long lo = (d.west < 0) ? 0 : off + 1;
+    const unsigned long hi = (d.east < 0) ? off + nloc + 1 : off + nloc;
+    ds.owns_inflow = ds.inflow_ncol_global >= lo && ds.inflow_ncol_global <= hi;
+    ds.inflow_ncol = ds.owns_inflow ? ds.inflow_ncol_global - off : 0;
+
+    // Stage-boundary cells of this strip
+    ds.wl_bc_irow.clear(); ds.wl_bc_icol.clear();
+    ds.wl_bc_irow_in.clear(); ds.wl_bc_icol_in.clear();
+    for (size_t k = 0; k < ds.wl_g_icol.size(); k++) {
+        const unsigned int ic = ds.wl_g_icol[k], icin = ds.wl_g_icol_in[k];
+        if (ic < off + 1 || ic > off + nloc) continue;
+        if (icin < off + 1 || icin > off + nloc) {
+            if (d.is_root())
+                std::cerr << "ERROR: water-level boundary cell and its interior neighbour "
+                             "fall on different MPI ranks; use fewer ranks" << std::endl;
+            d.abort(EXIT_FAILURE);
+        }
+        ds.wl_bc_irow.push_back(ds.wl_g_irow[k]);
+        ds.wl_bc_icol.push_back(static_cast<unsigned int>(ic - off));
+        ds.wl_bc_irow_in.push_back(ds.wl_g_irow_in[k]);
+        ds.wl_bc_icol_in.push_back(static_cast<unsigned int>(icin - off));
+    }
+}
+
 #ifdef USE_MPI
 
 namespace {
@@ -171,20 +208,8 @@ unsigned int setup_decomposed_domain(
     if (d.is_root()) ds.output_folder = G->output_folder;   // restart appends '/'
     bcast_str(ds.output_folder);
 
-    // ---- decomposition fields ------------------------------------------------
     ds.NCOLS_global = d.ncols_global;
-    ds.col_offset = static_cast<unsigned int>(off);
-    ds.icol_edge_w = (d.west < 0) ? 1u : 0u;
-    ds.icol_edge_e = (d.east < 0) ? nloc : 0u;
-
-    // Inflow cell: owned by the rank whose strip holds it (rank 0 also takes
-    // column 0 and the last rank column NCOLS + 1, as the serial code would).
-    {
-        const unsigned long lo = (d.west < 0) ? 0 : off + 1;
-        const unsigned long hi = (d.east < 0) ? off + nloc + 1 : off + nloc;
-        ds.owns_inflow = inflow_ncol_global >= lo && inflow_ncol_global <= hi;
-        ds.inflow_ncol = ds.owns_inflow ? inflow_ncol_global - off : 0;
-    }
+    ds.inflow_ncol_global = inflow_ncol_global;
 
     // ---- water-level (stage) boundary: series + this rank's cells -------------
     if (ds.wl_bc_enabled) {
@@ -205,23 +230,11 @@ unsigned int setup_decomposed_domain(
         bcast_str(ds.wl_bc_file);
         ds.wl_bc_t = t;
         ds.wl_bc_level = lev;
-        ds.wl_bc_irow.clear(); ds.wl_bc_icol.clear();
-        ds.wl_bc_irow_in.clear(); ds.wl_bc_icol_in.clear();
-        for (size_t k = 0; k < ic.size(); k++) {
-            if (ic[k] < off + 1 || ic[k] > off + nloc) continue;
-            if (icin[k] < off + 1 || icin[k] > off + nloc) {
-                if (d.is_root())
-                    std::cerr << "ERROR: water-level boundary cell and its interior neighbour "
-                                 "fall on different MPI ranks; use fewer ranks" << std::endl;
-                d.abort(EXIT_FAILURE);
-            }
-            ds.wl_bc_irow.push_back(ir[k]);
-            ds.wl_bc_icol.push_back(static_cast<unsigned int>(ic[k] - off));
-            ds.wl_bc_irow_in.push_back(irin[k]);
-            ds.wl_bc_icol_in.push_back(static_cast<unsigned int>(icin[k] - off));
-        }
+        ds.wl_g_irow = ir; ds.wl_g_icol = ic;
+        ds.wl_g_irow_in = irin; ds.wl_g_icol_in = icin;
         ds.wl_bc_mask.reset(new arma::fmat(ds.MROWS, ds.MCOLS, arma::fill::zeros));
     }
+    apply_strip_layout(ds);
 
     // ---- fields ----------------------------------------------------------------
     if (ds.soil_infiltration_enabled) ds.allocate_soil();

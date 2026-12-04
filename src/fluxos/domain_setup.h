@@ -44,4 +44,8 @@ unsigned int setup_decomposed_domain(
 // Serial runs: fill the decomposition fields for one rank owning everything.
 void setup_serial_domain(GlobVar& ds);
 
+// Derive this rank's strip quantities (offset, domain edges, inflow cell,
+// local stage-boundary cells) from mpi_domain and the global lists.
+void apply_strip_layout(GlobVar& ds);
+
 #endif // DOMAIN_SETUP_H_INCLUDED

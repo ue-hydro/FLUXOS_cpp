@@ -38,6 +38,7 @@
 #include "GlobVar.h"
 
 #include "solver_core.h"
+#include <vector>
 
 // Raw-pointer view of the regular-mesh state for the shared solver core
 fx::Grid make_grid(GlobVar& ds);
@@ -46,6 +47,8 @@ fx::Grid make_grid(GlobVar& ds);
 void tiles_prepare(GlobVar& ds);
 void tiles_begin_step(GlobVar& ds);
 double tiles_mean_active_fraction();
+// Work per interior column from this step's active tiles (load balancing)
+std::vector<double> tiles_column_weights_cpu(unsigned int ncols);
 
 // Courant condition on this rank (caller reduces across ranks)
 void courant_calc(GlobVar& ds, double& dtfl_local, double& hpall_local);

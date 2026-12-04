@@ -44,6 +44,7 @@
 #include "cuda_kernels.h"
 #include "mpi_domain.h"
 #include "water_level_bc.h"
+#include "rebalance.h"
 
 namespace {
 
@@ -239,6 +240,30 @@ double gpu_max_dh(CudaMemoryManager& cm)
 void gpu_download_output(GlobVar& ds, CudaMemoryManager& cm)
 {
     cm.download_output(ds);
+}
+
+std::vector<double> gpu_column_weights(GlobVar& ds, CudaMemoryManager& cm)
+{
+    CudaGridData& g = cm.grid;
+    std::vector<unsigned char> act(g.ntiles);
+    cuda_copy_d2h(act.data(), g.d_act, g.ntiles);
+    return column_weights_from_tiles(act.data(), g.ntr, g.ntc, g.TC,
+                                     static_cast<unsigned int>(ds.NCOLS));
+}
+
+void gpu_download_all(GlobVar& ds, CudaMemoryManager& cm)
+{
+    cm.download_all(ds);
+}
+
+void gpu_reinit(GlobVar& ds, CudaMemoryManager& cm, std::ofstream& log)
+{
+    cuda_tiles_stats_flush(cm.grid);
+    cm.deallocate();
+    cm.grid = CudaGridData();
+    std::ofstream quiet;
+    gpu_init(ds, cm, quiet);
+    (void)log;
 }
 
 #endif // USE_CUDA

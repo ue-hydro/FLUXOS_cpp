@@ -19,6 +19,7 @@
 #include "mpi_domain.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -46,36 +47,44 @@ void MPIDomain::single(size_t ncols_global_)
     west = east = -1;
 }
 
+void MPIDomain::weighted_partition(size_t ncols, int nranks, const std::vector<double>& w,
+                                   size_t max_cols, std::vector<unsigned int>& n_out,
+                                   std::vector<unsigned int>& off_out)
+{
+    n_out.assign(nranks, 0);
+    off_out.assign(nranks, 0);
+    std::vector<double> cum(ncols + 1, 0.0);           // cum[c] = weight of columns [0, c)
+    for (size_t c = 0; c < ncols; c++) cum[c + 1] = cum[c] + w[c];
+    const double total = cum[ncols];
+    size_t c = 0;
+    for (int r = 0; r < nranks; r++) {
+        off_out[r] = static_cast<unsigned int>(c);
+        const size_t R = static_cast<size_t>(nranks - r - 1);   // ranks after this one
+        size_t end;
+        if (R == 0) {
+            end = ncols;
+        } else {
+            const size_t lo = std::max(c + 2, ncols > max_cols * R ? ncols - max_cols * R : 0);
+            const size_t hi = std::min(c + max_cols, ncols - 2 * R);
+            const double target = total * (r + 1) / nranks;
+            end = static_cast<size_t>(std::lower_bound(cum.begin(), cum.end(), target) - cum.begin());
+            if (end > 0 && end <= ncols && std::fabs(cum[end - 1] - target) < std::fabs(cum[end] - target))
+                end--;
+            end = std::min(std::max(end, lo), hi);
+        }
+        n_out[r] = static_cast<unsigned int>(end - c);
+        c = end;
+    }
+}
+
 bool MPIDomain::partition(size_t ncols_global_, const std::vector<double>& weights)
 {
     ncols_global = ncols_global_;
-    ncols_of.assign(size, 0);
-    offset_of.assign(size, 0);
-
     if (weights.size() == ncols_global && size > 1) {
-        // Cut where the cumulative weight crosses k/size of the total.
-        const double total = std::accumulate(weights.begin(), weights.end(), 0.0);
-        size_t c = 0;
-        double acc = 0.0;
-        for (int r = 0; r < size; r++) {
-            offset_of[r] = static_cast<unsigned int>(c);
-            size_t n = 0;
-            if (r == size - 1) {
-                n = ncols_global - c;
-            } else {
-                const double target = total * (r + 1) / size;
-                // leave at least 2 columns for every remaining rank
-                const size_t max_c = ncols_global - 2 * static_cast<size_t>(size - r - 1);
-                while (c < max_c && (n < 2 || acc + 0.5 * weights[c] <= target)) {
-                    acc += weights[c];
-                    c++;
-                    n++;
-                }
-            }
-            c = offset_of[r] + n;
-            ncols_of[r] = static_cast<unsigned int>(n);
-        }
+        weighted_partition(ncols_global, size, weights, ncols_global, ncols_of, offset_of);
     } else {
+        ncols_of.assign(size, 0);
+        offset_of.assign(size, 0);
         const size_t base = ncols_global / size;
         const size_t extra = ncols_global % size;
         size_t c = 0;
