@@ -60,12 +60,32 @@ cd .. && ./build/bin/fluxos Working_example/modset.json
 
 Requires CMake ≥ 3.18, C++17, Armadillo, nlohmann/json (bundled), HDF5, OpenMP.
 
+**Parallel modes (OpenMP, MPI, one GPU, several GPUs).** Full instructions in
+[`wikipage/source/Build.rst`](wikipage/source/Build.rst) ("Build and Run: the Four
+Parallel Modes"), HPC job scripts in [`HPC.rst`](wikipage/source/HPC.rst) and
+[`CUDA.rst`](wikipage/source/CUDA.rst):
+
+```bash
+cmake -S . -B build         -DMODE_release=ON                  # OpenMP  -> build/bin/fluxos
+cmake -S . -B build_mpi     -DMODE_release=ON -DUSE_MPI=ON     # MPI     -> build_mpi/bin/fluxos_mpi
+cmake -S . -B build_gpu_mpi -DMODE_release=ON -DUSE_MPI=ON -DUSE_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES=80                            # GPUs    -> build_gpu_mpi/bin/fluxos_cuda
+cmake --build build_mpi -j 8                                   # (same for each build dir)
+
+OMP_NUM_THREADS=16 ./build/bin/fluxos Working_example/modset.json
+OMP_NUM_THREADS=8 mpirun -np 4 ./build_mpi/bin/fluxos_mpi Working_example/modset.json
+./build_gpu_mpi/bin/fluxos_cuda Working_example/modset.json                # 1 GPU
+mpirun -np 4 ./build_gpu_mpi/bin/fluxos_cuda Working_example/modset.json   # 4 GPUs (1 process per GPU)
+```
+
+All modes give the same results (OpenMP/MPI byte-identical; GPU within ~1e-11 m).
+
 **Tidal / sea-level boundary (regular mesh).** An optional
 `BOUNDARY_CONDITIONS.WATER_LEVEL` block in the modset imposes a time series of
 water level (`t_seconds,level_m` CSV) on a domain edge or edge segment, e.g. an
 estuary tide. See [`wikipage/source/Master.rst`](wikipage/source/Master.rst) and the test case in
-[`Working_example/water_level_bc_test`](Working_example/water_level_bc_test). Not available in CUDA or
-triangular-mesh runs.
+[`Working_example/water_level_bc_test`](Working_example/water_level_bc_test). Works with OpenMP, MPI
+and GPU runs; not available for the triangular mesh.
 
 **Bed friction (regular mesh).** Add `"MANNING_N": 0.03` (s m^-1/3) to the modset to
 enable Manning bed friction. Without it the regular-mesh solver has none

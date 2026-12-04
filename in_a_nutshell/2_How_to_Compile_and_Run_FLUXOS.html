@@ -703,34 +703,28 @@ make -j$(nproc)</pre>
                         </thead>
                         <tbody>
                             <tr>
-                                <td><strong>Basic (regular mesh)</strong></td>
+                                <td><strong>OpenMP (one computer)</strong></td>
                                 <td><code>-DMODE_release=ON</code></td>
                                 <td><code>build/bin/fluxos</code></td>
                                 <td>toolchain only</td>
                             </tr>
                             <tr>
-                                <td><strong>Triangular mesh</strong></td>
-                                <td><code>-DUSE_TRIMESH=ON</code></td>
-                                <td><code>build/bin/fluxos</code> with <code>src/fluxos/trimesh/</code></td>
-                                <td>same as basic</td>
-                            </tr>
-                            <tr>
-                                <td><strong>MPI (distributed)</strong></td>
-                                <td><code>-DUSE_MPI=ON</code></td>
+                                <td><strong>MPI + OpenMP (one or more nodes)</strong></td>
+                                <td><code>-DMODE_release=ON -DUSE_MPI=ON</code></td>
                                 <td><code>build/bin/fluxos_mpi</code></td>
                                 <td>OpenMPI / MPICH</td>
                             </tr>
                             <tr>
-                                <td><strong>CUDA (GPU)</strong></td>
-                                <td><code>-DUSE_CUDA=ON</code></td>
+                                <td><strong>One GPU</strong></td>
+                                <td><code>-DMODE_release=ON -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80</code></td>
                                 <td><code>build/bin/fluxos_cuda</code></td>
-                                <td>CUDA Toolkit ≥ 11.0, compute ≥ 6.0</td>
+                                <td>CUDA Toolkit &ge; 11, NVIDIA GPU</td>
                             </tr>
                             <tr>
-                                <td><strong>Hybrid trimesh + CUDA</strong></td>
-                                <td><code>-DUSE_TRIMESH=ON -DUSE_CUDA=ON</code></td>
-                                <td>CUDA-accelerated trimesh solver</td>
-                                <td>both</td>
+                                <td><strong>One or several GPUs</strong></td>
+                                <td><code>-DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON -DCMAKE_CUDA_ARCHITECTURES=80</code></td>
+                                <td><code>build/bin/fluxos_cuda</code></td>
+                                <td>CUDA + MPI</td>
                             </tr>
                         </tbody>
                     </table>
@@ -738,6 +732,11 @@ make -j$(nproc)</pre>
                 <div class="highlight-box success" style="margin-top: 12px; padding: 10px 14px; font-size: 0.88rem;">
                     <strong>Release mode</strong> (<code>-DMODE_release=ON</code>) enables <code>-O3 -march=native -flto</code>.
                     <strong>Debug mode</strong> (default) adds <code>-g3 -Wall</code> and produces a <code>_debug</code> suffix binary.
+                    Triangular-mesh support is always built in (chosen by <code>MESH_TYPE</code> in the modset).
+                    <code>CMAKE_CUDA_ARCHITECTURES</code> = GPU compute capability without the dot
+                    (70 V100, 75 T4 / RTX&nbsp;20xx, 80 A100, 86 RTX&nbsp;30xx, 89 RTX&nbsp;40xx, 90 H100).
+                    Use a separate build folder per variant (e.g. <code>build_mpi</code>, <code>build_gpu</code>)
+                    to keep several binaries.
                 </div>
             </div>
             <div class="slide-footer">
@@ -761,21 +760,29 @@ make -j$(nproc)</pre>
 <span class="comment"># so the relative paths inside the modset resolve against the right place.</span>
 cd ..
 
-<span class="comment"># Basic / trimesh run (OpenMP threads auto-detected)</span>
+<span class="comment"># OpenMP: one process, threads auto-detected (or set them)</span>
 ./build/bin/fluxos Working_example/modset.json
+OMP_NUM_THREADS=8 ./build/bin/fluxos Working_example/modset.json
 
-<span class="comment"># Control OpenMP threads explicitly</span>
-OMP_NUM_THREADS=8 ./build/bin/fluxos Working_example/modset_trimesh.json
+<span class="comment"># MPI + OpenMP: 4 processes &times; 8 threads each</span>
+OMP_NUM_THREADS=8 mpirun -np 4 ./build/bin/fluxos_mpi Working_example/modset.json
+<span class="comment"># ... the same inside a SLURM job</span>
+srun -n 4 -c 8 --cpu-bind=cores ./build/bin/fluxos_mpi Working_example/modset.json
 
-<span class="comment"># MPI: distributed across N processes</span>
-mpirun -np 16 ./build/bin/fluxos_mpi Working_example/modset.json
+<span class="comment"># One GPU</span>
+./build/bin/fluxos_cuda Working_example/modset.json
 
-<span class="comment"># Hybrid MPI + OpenMP (4 MPI procs × 4 threads each)</span>
-export OMP_NUM_THREADS=4
-mpirun -np 4 ./build/bin/fluxos_mpi Working_example/modset.json
-
-<span class="comment"># GPU run</span>
-./build/bin/fluxos_cuda Working_example/modset_trimesh.json</pre>
+<span class="comment"># Several GPUs: one MPI process per GPU (process i &rarr; GPU i of its node)</span>
+mpirun -np 4 ./build/bin/fluxos_cuda Working_example/modset.json
+srun -n 4 --gpus-per-task=1 -c 8 ./build/bin/fluxos_cuda Working_example/modset.json</pre>
+                <div class="highlight-box info" style="margin-top: 10px; padding: 10px 14px; font-size: 0.88rem;">
+                    <strong>Same answer in every mode:</strong> OpenMP and MPI runs write byte-identical files;
+                    GPU runs agree to ~1e-11&nbsp;m. Compare two runs with
+                    <code>python supporting_scripts/3_HPC_benchmark/compare_outputs.py OUT_A OUT_B</code>.
+                    The last line of every run (<code>Performance: ...</code>) gives the wall time and
+                    cell updates per second. MPI and multi-GPU split the regular mesh into column strips that are
+                    rebalanced as the flood moves; for triangular meshes use OpenMP or one GPU.
+                </div>
                 <div class="two-column" style="gap: 30px; margin-top: 12px;">
                     <div class="card primary" style="padding: 12px 16px;">
                         <h3 style="font-size: 1rem; margin-bottom: 6px;">Outputs</h3>
@@ -832,14 +839,14 @@ mpirun -np 4 ./build/bin/fluxos_mpi Working_example/modset.json
                         <td>Multi-node HPC</td>
                     </tr>
                     <tr>
-                        <td><strong>Trimesh + CUDA</strong></td>
+                        <td><strong>CUDA</strong></td>
                         <td><code>cmake -DMODE_release=ON -DUSE_CUDA=ON ..</code></td>
-                        <td>Single GPU workstation</td>
+                        <td>Single GPU workstation (regular or triangular mesh)</td>
                     </tr>
                     <tr>
                         <td><strong>Full hybrid</strong></td>
                         <td><code>cmake -DMODE_release=ON -DUSE_MPI=ON -DUSE_CUDA=ON ..</code></td>
-                        <td>Multi-GPU HPC cluster</td>
+                        <td>1&ndash;N GPUs, one or several nodes (<code>mpirun -np &lt;GPUs&gt;</code>)</td>
                     </tr>
                 </table>
                 <div class="highlight-box info">

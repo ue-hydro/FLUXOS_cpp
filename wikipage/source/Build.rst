@@ -14,10 +14,10 @@ Required Dependencies
      - Minimum Version
      - Description
    * - C++ Compiler
-     - C++11
+     - C++17
      - GCC 7+, Clang 8+, or Intel C++ 18+ recommended
    * - CMake
-     - 3.10
+     - 3.18
      - Build system generator
    * - Armadillo
      - 9.9
@@ -47,57 +47,119 @@ Optional Dependencies
      - Optional graph partitioning for triangular mesh MPI decomposition
    * - HDF5
      - 1.10+
-     - Optional parallel I/O support
+     - Required by the build (``find_package(HDF5 REQUIRED)``)
    * - LAPACK/BLAS
      - Any
      - High-performance linear algebra (Armadillo backend)
 
-Build Modes
------------
+Build and Run: the Four Parallel Modes
+--------------------------------------
 
-FLUXOS supports several build configurations:
+One source tree builds three executables. Pick the build by the hardware you
+will run on; each build directory holds one executable in ``<build>/bin/``.
 
-**Standard Build (OpenMP only)**
+.. list-table::
+   :widths: 22 38 20 20
+   :header-rows: 1
+
+   * - Mode
+     - CMake configure (from the repo root)
+     - Executable
+     - Hardware
+   * - OpenMP (threads)
+     - ``cmake -S . -B build -DMODE_release=ON``
+     - ``build/bin/fluxos``
+     - one computer, all cores
+   * - MPI + OpenMP
+     - ``cmake -S . -B build_mpi -DMODE_release=ON -DUSE_MPI=ON``
+     - ``build_mpi/bin/fluxos_mpi``
+     - one or several nodes
+   * - CUDA, 1 GPU
+     - ``cmake -S . -B build_gpu -DMODE_release=ON -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80``
+     - ``build_gpu/bin/fluxos_cuda``
+     - one NVIDIA GPU
+   * - CUDA + MPI, several GPUs
+     - ``cmake -S . -B build_gpu_mpi -DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON -DCMAKE_CUDA_ARCHITECTURES=80``
+     - ``build_gpu_mpi/bin/fluxos_cuda``
+     - 1 to N GPUs, one or several nodes
+
+Then compile with ``cmake --build <build dir> -j 8``. The CUDA + MPI build
+also runs on a single GPU, so on a GPU server it is the only GPU build you
+need. ``CMAKE_CUDA_ARCHITECTURES`` is the GPU's compute capability without
+the dot: 70 = V100, 75 = RTX 20xx / T4, 80 = A100, 86 = RTX 30xx / A40,
+89 = RTX 40xx / L40, 90 = H100 (``nvidia-smi --query-gpu=compute_cap --format=csv``
+prints it). Release builds use ``-march=native``: compile on the same kind
+of machine (node type) that will run the model.
+
+**Run** from the folder that the paths inside the modset are relative to
+(usually the repo root). The modset JSON is the only argument.
 
 .. code-block:: bash
 
-   cmake -DMODE_release=ON ..
-   make
+   # OpenMP: one process, N threads
+   OMP_NUM_THREADS=16 ./build/bin/fluxos Working_example/modset.json
 
-**MPI+OpenMP Hybrid Build**
+   # MPI + OpenMP: 4 processes x 8 threads (workstation or inside a job)
+   OMP_NUM_THREADS=8 mpirun -np 4 ./build_mpi/bin/fluxos_mpi Working_example/modset.json
+   # ... the same under SLURM
+   srun -n 4 -c 8 --cpu-bind=cores ./build_mpi/bin/fluxos_mpi Working_example/modset.json
 
-.. code-block:: bash
+   # One GPU (FLUXOS_GPU_DEVICE=1 picks another GPU of the machine)
+   ./build_gpu/bin/fluxos_cuda Working_example/modset.json
 
-   cmake -DMODE_release=ON -DUSE_MPI=ON ..
-   make
+   # Several GPUs: one MPI process per GPU (process i -> GPU i of its node)
+   mpirun -np 4 ./build_gpu_mpi/bin/fluxos_cuda Working_example/modset.json
+   srun -n 4 --gpus-per-task=1 -c 8 ./build_gpu_mpi/bin/fluxos_cuda Working_example/modset.json
+   # 8 GPUs on 2 nodes of 4
+   srun -N 2 --ntasks-per-node=4 --gpus-per-task=1 -c 8 ./build_gpu_mpi/bin/fluxos_cuda modset.json
 
-**CUDA GPU Build**
+What to expect (regular mesh):
 
-.. code-block:: bash
+* **Same results in every mode.** OpenMP and MPI runs write byte-identical
+  output files for any number of threads or processes. GPU runs agree with
+  the CPU to about 1e-11 m (the GPU fuses multiply-adds); 1, 2 and 4 GPUs give
+  identical files. To check a new machine, run the same case twice and
+  compare with ``python supporting_scripts/3_HPC_benchmark/compare_outputs.py OUT_A OUT_B``.
+* The grid is cut into strips of whole columns, one per MPI process / GPU,
+  and the strips are rebalanced during the run so every process gets a
+  similar share of the wet area (see :doc:`HPC`). Use at most one process
+  per 2 grid columns; for small grids (under ~1 million cells) one process or
+  one GPU is fastest.
+* At the end of the run FLUXOS prints a ``Performance:`` line (steps, wall
+  time, cell updates per second, active tiles); use it to compare modes.
+* Triangular meshes: use OpenMP or one GPU. They also run under MPI, but
+  the decomposition and the speed-ups described here are for the regular
+  mesh only.
+* GPU runs with advection-dispersion (``ADE_TRANSPORT``) compute the
+  transport on the CPU and are much slower than pure hydrodynamics.
 
-   cmake -DMODE_release=ON -DUSE_CUDA=ON ..
-   make
+Tuning switches (environment variables, all optional):
 
-**Triangular Mesh Build**
+.. list-table::
+   :widths: 35 15 50
+   :header-rows: 1
 
-.. code-block:: bash
-
-   cmake -DMODE_release=ON ..
-   make
-
-**Full-Feature Build (Triangular Mesh + GPU + MPI)**
-
-.. code-block:: bash
-
-   cmake -DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON ..
-   make
-
-**Debug Build**
-
-.. code-block:: bash
-
-   cmake -DMODE_debug=ON ..
-   make
+   * - Variable
+     - Default
+     - Effect
+   * - ``FLUXOS_DRY_SKIP``
+     - 1
+     - 0 = update every cell (no dry-tile skipping; same results, slower)
+   * - ``FLUXOS_REBALANCE_STEPS``
+     - 200
+     - steps between load-balance checks; 0 = fixed equal strips
+   * - ``FLUXOS_REBALANCE_GAIN``
+     - 0.15
+     - move the strips only if the busiest process gains more than this
+   * - ``FLUXOS_REBALANCE_MAX_COLS_FACTOR``
+     - 3
+     - a strip is at most this many times the average width (GPU memory cap)
+   * - ``FLUXOS_GPU_DEVICE``
+     - rank
+     - force the GPU index
+   * - ``FLUXOS_CUDA_AWARE_MPI``
+     - 0
+     - 1 = pass GPU buffers straight to a CUDA-aware MPI
 
 CMake Options
 -------------
@@ -111,23 +173,26 @@ CMake Options
      - Description
    * - MODE_release
      - OFF
-     - Enable release build with optimizations (-O3)
-   * - MODE_debug
-     - OFF
-     - Enable debug build with symbols (-g)
+     - Optimised build (``-O3 -march=native -flto``); without it a debug build
+       (``-g3``) named ``*_debug`` is produced
    * - USE_MPI
      - OFF
-     - Enable MPI for distributed computing
+     - MPI domain decomposition (executable ``fluxos_mpi``, or ``fluxos_cuda`` with CUDA)
    * - USE_CUDA
      - OFF
-     - Enable CUDA GPU acceleration (requires NVIDIA GPU and CUDA Toolkit 11.0+)
-   * - USE_TRIMESH
+     - NVIDIA GPU solver (executable ``fluxos_cuda``; needs the CUDA Toolkit 11+)
+   * - CMAKE_CUDA_ARCHITECTURES
+     - 70;75;80;86;89;90
+     - GPU compute capabilities to compile for (one value builds faster)
+   * - FLUXOS_CUDA_FAST_MATH
      - OFF
-     - Enable unstructured triangular mesh support (Gmsh/Triangle mesh formats)
+     - ``--use_fast_math``: faster, but GPU results drift from the CPU build
+   * - FLUXOS_CUDA_FMAD
+     - ON
+     - fused multiply-add on the GPU; OFF only for verification runs
 
-.. note::
-
-   ``USE_CUDA`` and ``USE_TRIMESH`` can be combined. When both are enabled, the triangular mesh solver uses GPU acceleration with 7 specialized CUDA kernels.
+Triangular-mesh support is always compiled in; the modset's ``MESH_TYPE``
+chooses the mesh at run time.
 
 Compiler Optimization Flags
 ---------------------------
@@ -332,5 +397,5 @@ If you get architecture-related errors, specify your GPU's compute capability:
 
 .. code-block:: bash
 
-   cmake -DMODE_release=ON -DUSE_CUDA=ON -DCUDA_ARCH=75 ..  # For RTX 2080
-   cmake -DMODE_release=ON -DUSE_CUDA=ON -DCUDA_ARCH=86 ..  # For RTX 3090
+   cmake -DMODE_release=ON -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 ..  # RTX 2080
+   cmake -DMODE_release=ON -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 ..  # RTX 3090
