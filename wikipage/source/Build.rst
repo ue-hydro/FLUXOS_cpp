@@ -117,12 +117,19 @@ What to expect (regular mesh):
 
 * **Same results in every mode.** OpenMP and MPI runs write byte-identical
   output files for any number of threads or processes. GPU runs agree with
-  the CPU to about 1e-11 m (the GPU fuses multiply-adds); 1, 2 and 4 GPUs give
-  identical files. To check a new machine, run the same case twice and
-  compare with ``python supporting_scripts/3_HPC_benchmark/compare_outputs.py OUT_A OUT_B``.
+  the CPU to about 1e-11 m on grids of 2.5 m and coarser (the GPU fuses
+  multiply-adds); 1, 2 and 4 GPUs give identical files. On finer grids
+  (1.25 m and below) the model amplifies last-digit rounding differences
+  into local depth differences of centimetres to decimetres: two CPU builds
+  with different compilers or flags differ just as much as CPU and GPU,
+  while volumes and flood extent agree (relative 1e-5). Compare runs of the
+  same build, or compare totals. To check a new machine, run the same case
+  twice and compare with
+  ``python supporting_scripts/3_HPC_benchmark/compare_outputs.py OUT_A OUT_B``.
 * The grid is cut into strips of whole columns, one per MPI process / GPU,
-  and the strips are rebalanced during the run so every process gets a
-  similar share of the wet area (see :doc:`HPC`). Use at most one process
+  and on the CPU the strips are rebalanced during the run so every process
+  gets a similar share of the wet area (see :doc:`HPC`). On GPUs the
+  rebalancing is off by default: moving the strips costs more than it saves. Use at most one process
   per 2 grid columns; for small grids (under ~1 million cells) one process or
   one GPU is fastest.
 * At the end of the run FLUXOS prints a ``Performance:`` line (steps, wall
@@ -146,7 +153,7 @@ Tuning switches (environment variables, all optional):
      - 1
      - 0 = update every cell (no dry-tile skipping; same results, slower)
    * - ``FLUXOS_REBALANCE_STEPS``
-     - 200
+     - 200 (CPU), 0 (GPU)
      - steps between load-balance checks; 0 = fixed equal strips
    * - ``FLUXOS_REBALANCE_GAIN``
      - 0.15

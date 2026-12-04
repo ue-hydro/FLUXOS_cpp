@@ -210,8 +210,9 @@ For multi-GPU execution, combine ``USE_CUDA`` with ``USE_MPI``. Each MPI rank
 owns a strip of columns and one GPU; neighbouring GPUs swap one ghost column
 of 6 state fields and one of 3 flux fields per time step (through pinned host
 buffers, or directly with ``FLUXOS_CUDA_AWARE_MPI=1`` on a CUDA-aware MPI).
-The strips are rebalanced during the run so that every GPU gets a similar
-share of the wet area (see :doc:`HPC`, dynamic load balancing).
+The strips have equal widths; dynamic load balancing (see :doc:`HPC`) can be
+switched on with ``FLUXOS_REBALANCE_STEPS=200`` but is off by default on GPUs
+because moving the strips costs more than it saves.
 
 .. code-block:: bash
 

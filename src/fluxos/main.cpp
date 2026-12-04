@@ -477,7 +477,11 @@ int main(int argc, char* argv[])
     bool steady_state_reached = false;
 
     // Strip load balancing (MPI / multi-GPU), see rebalance.h
-    const RebalanceConfig rb_cfg = RebalanceConfig::from_env();
+#ifdef USE_CUDA
+    const RebalanceConfig rb_cfg = RebalanceConfig::from_env(true);
+#else
+    const RebalanceConfig rb_cfg = RebalanceConfig::from_env(false);
+#endif
 
     // Performance counters (printed at the end of the run)
     const auto perf_t0 = std::chrono::steady_clock::now();

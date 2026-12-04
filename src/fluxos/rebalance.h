@@ -42,7 +42,10 @@ struct RebalanceConfig {
     unsigned long long every = 200;   // steps between checks (0 = off)
     double gain = 0.15;               // required relative cut of the max load
     double max_cols_factor = 3.0;     // cap: strip width <= factor x average
-    static RebalanceConfig from_env();
+    // gpu = true: off unless FLUXOS_REBALANCE_STEPS is set. Moving the strips
+    // copies the whole state off and back onto the GPUs, which cost more
+    // than it saved in the A100 benchmark (0.625 m: 74 s vs 55 s on 4 GPUs).
+    static RebalanceConfig from_env(bool gpu = false);
 };
 
 // Per-column work weights of this rank (interior columns 1..NCOLS) from the

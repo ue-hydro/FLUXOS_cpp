@@ -15,6 +15,12 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 // GPU memory of the regular-mesh solver: see cuda_memory.h
+//
+// This file holds no kernels and is compiled by the host C++ compiler, not
+// nvcc, on purpose: it reads GlobVar's arma::Mat fields, and Armadillo drops
+// its __aligned__ attribute on Mat::mem under nvcc (compiler_setup.hpp), so
+// an nvcc-compiled object sees a different Mat layout than the .cpp files
+// (the data pointer reads as null). Keep Armadillo out of every .cu file.
 
 #ifdef USE_CUDA
 
@@ -75,14 +81,30 @@ void dalloc(T** p, size_t n, size_t& bytes) {
 template <typename T>
 void dfree(T*& p) { if (p) { cudaFree(p); p = nullptr; } }
 template <typename T>
-void up(T* d, const arma::Mat<T>& m) {
-    CUDA_CHECK(cudaMemcpy(d, m.memptr(), m.n_elem * sizeof(T), cudaMemcpyHostToDevice));
+void up_impl(T* d, const arma::Mat<T>& m, size_t n_dev, const char* what, int line) {
+    if (m.n_elem != n_dev || d == nullptr || m.memptr() == nullptr) {
+        fprintf(stderr, "GPU upload of %s (cuda_memory.cpp:%d): host %llu x %llu = %llu elements"
+                " at %p, device %llu elements at %p\n", what, line,
+                (unsigned long long)m.n_rows, (unsigned long long)m.n_cols,
+                (unsigned long long)m.n_elem, (const void*)m.memptr(),
+                (unsigned long long)n_dev, (void*)d);
+        exit(EXIT_FAILURE);
+    }
+    cudaError_t err_ = cudaMemcpy(d, m.memptr(), m.n_elem * sizeof(T), cudaMemcpyHostToDevice);
+    if (err_ != cudaSuccess) {
+        fprintf(stderr, "CUDA error uploading %s (cuda_memory.cpp:%d, %llu elements): %s\n", what,
+                line, (unsigned long long)m.n_elem, cudaGetErrorString(err_));
+        exit(EXIT_FAILURE);
+    }
 }
 template <typename T>
 void down(arma::Mat<T>& m, const T* d) {
     CUDA_CHECK(cudaMemcpy(m.memptr(), d, m.n_elem * sizeof(T), cudaMemcpyDeviceToHost));
 }
 } // namespace
+
+// every grid field has MROWS x MCOLS elements on both sides
+#define up(d, m) up_impl((d), (m), grid.total, #m, __LINE__)
 
 CudaMemoryManager::~CudaMemoryManager() { if (allocated_) deallocate(); }
 

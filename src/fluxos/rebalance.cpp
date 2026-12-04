@@ -29,9 +29,10 @@
 #include "domain_setup.h"
 #include "mpi_domain.h"
 
-RebalanceConfig RebalanceConfig::from_env()
+RebalanceConfig RebalanceConfig::from_env(bool gpu)
 {
     RebalanceConfig c;
+    if (gpu) c.every = 0;
     if (const char* e = std::getenv("FLUXOS_REBALANCE_STEPS")) c.every = std::strtoull(e, nullptr, 10);
     if (const char* e = std::getenv("FLUXOS_REBALANCE_GAIN")) c.gain = std::atof(e);
     if (const char* e = std::getenv("FLUXOS_REBALANCE_MAX_COLS_FACTOR")) c.max_cols_factor = std::atof(e);

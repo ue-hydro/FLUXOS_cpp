@@ -41,6 +41,13 @@
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include <cmath>
+#include <string>
+#include <vector>
+#include <algorithm>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "GlobVar.h"
 #include "write_results.h"
@@ -49,12 +56,34 @@
 // ---------------------------------------------------------------------------
 // Regular-mesh results: one CSV per print step with the wet cells.
 //
-// Each rank formats its own cells (same Armadillo number format as before).
-// Strips are whole columns and the file lists cells column by column, so
-// the ranks' blocks concatenated in rank order give exactly the file of a
-// serial run; with MPI they are written in parallel with MPI-IO at
-// precomputed offsets. irow / icol / X are global indices and coordinates.
+// Number format (independent of the Armadillo version): a value that is a
+// whole number in (-2^31, 2^31) is printed as an integer, any other finite
+// value as %.16e, non-finite values as inf / -inf / nan. This is what
+// Armadillo >= 14 writes with csv_ascii (older versions printed integers as
+// %.16e too).
+//
+// The cells are listed column by column. The columns are cut into blocks
+// of similar wet-cell counts that OpenMP threads format in parallel; the
+// blocks are written in order (MPI-IO at precomputed offsets when the grid
+// is split over ranks), so the file is byte-identical for any number of
+// threads and ranks. irow / icol / X are global indices and coordinates.
 // ---------------------------------------------------------------------------
+namespace {
+
+inline char* put_num(char* p, double v)
+{
+    if (std::isfinite(v)) {
+        if (v > -2147483648.0 && v < 2147483647.0 && static_cast<double>(static_cast<int>(v)) == v)
+            return p + std::snprintf(p, 24, "%d", static_cast<int>(v));
+        return p + std::snprintf(p, 32, "%.16e", v);
+    }
+    const char* t = std::isinf(v) ? (v <= 0.0 ? "-inf" : "inf") : "nan";
+    while (*t) *p++ = *t++;
+    return p;
+}
+
+} // namespace
+
 bool write_results(
     GlobVar& ds, 
     int print_tag, 
@@ -63,56 +92,84 @@ bool write_results(
     (void)elapsed_seconds;
     const unsigned int NCOLS = ds.NCOLS, NROWS = ds.NROWS;
 
-    std::string tprint = ds.output_folder + "/" + std::to_string(print_tag); 
-    std::string filext(".txt");
-    tprint += filext;
+    std::string tprint = ds.output_folder + "/" + std::to_string(print_tag) + ".txt";
 
-    // Determine number of output columns (extra 1 if soil infiltration enabled)
-    int ncols_out = 15;
-    if (ds.soil_infiltration_enabled) ncols_out = 16;
+    const bool soil = ds.soil_infiltration_enabled;
+    const int ncols_out = soil ? 16 : 15;
 
     const arma::Mat<double>& zb = *ds.zb;
     const arma::Mat<double>& h = *ds.h;
+    auto printed = [&](unsigned int irow, unsigned int icol) {
+        return (zb(irow, icol) != 0.0f) && (h.at(irow, icol) > ds.h_min_print);
+    };
 
-    // Count first: allocate only the printed rows (the full NROWS x NCOLS
-    // table cost 120 bytes per cell at every print).
+    // wet cells per column
+    std::vector<size_t> cnt(NCOLS + 2, 0);
+#pragma omp parallel for schedule(static)
+    for (long icol = 1; icol <= static_cast<long>(NCOLS); icol++) {
+        size_t n = 0;
+        for (unsigned int irow = 1; irow <= NROWS; irow++)
+            if (printed(irow, static_cast<unsigned int>(icol))) n++;
+        cnt[icol] = n;
+    }
     size_t nwet = 0;
-    for (unsigned int icol = 1; icol <= NCOLS; icol++)
-        for (unsigned int irow = 1; irow <= NROWS; irow++)
-            if ((zb(irow,icol) != 0.0f) && (h.at(irow,icol) > ds.h_min_print)) nwet++;
+    for (unsigned int icol = 1; icol <= NCOLS; icol++) nwet += cnt[icol];
 
-    arma::mat filedata(nwet, ncols_out);
-    size_t a = 0;
-    for (unsigned int icol = 1; icol <= NCOLS; icol++)
+    // blocks of whole columns with about the same number of rows
+    int nthreads = 1;
+#ifdef _OPENMP
+    nthreads = omp_get_max_threads();
+#endif
+    const size_t nparts_target = std::max<size_t>(1, std::min<size_t>(4 * nthreads, NCOLS));
+    std::vector<unsigned int> cut{1};
     {
-        const unsigned int gcol = icol + ds.col_offset;   // global column
-        for (unsigned int irow = 1; irow <= NROWS; irow++)
-        {
-            if ((zb(irow,icol) != 0.0f) && (h.at(irow,icol) > ds.h_min_print))
-            {
-                filedata(a,0) = irow;
-                filedata(a,1) = gcol;
+        const size_t per = std::max<size_t>(1, (nwet + nparts_target - 1) / nparts_target);
+        size_t acc = 0;
+        for (unsigned int icol = 1; icol <= NCOLS; icol++) {
+            acc += cnt[icol];
+            if (acc >= per && icol < NCOLS) { cut.push_back(icol + 1); acc = 0; }
+        }
+        cut.push_back(NCOLS + 1);
+    }
+    const size_t nparts = cut.size() - 1;
 
-                filedata(a,2) = gcol * (ds.dxy) + (ds.XLLCORNER);
-                filedata(a,3) = irow * (ds.dxy) + (ds.YLLCORNER);
-
-                filedata(a,4) = (*ds.z).at(irow,icol);
-                filedata(a,5) = (*ds.z).at(irow,icol) - zb(irow,icol);
-                filedata(a,6) = (*ds.ux).at(irow,icol);
-                filedata(a,7) = (*ds.uy).at(irow,icol);
-                filedata(a,8) = (*ds.qx).at(irow,icol)*ds.dxy;
-                filedata(a,9) = (*ds.qy).at(irow,icol)*ds.dxy;
-                filedata(a,10) = (*ds.us).at(irow,icol);
-                // Only prints conc_SW[0]
-                filedata(a,11) = (*ds.conc_SW)[0].at(irow,icol); // adesolver
-                filedata(a,12) = (*ds.fe_1).at(irow,icol);
-                filedata(a,13) = (*ds.fn_1).at(irow,icol);
-                filedata(a,14) = (*ds.twetimetracer).at(irow,icol);
-
-                if (ds.soil_infiltration_enabled) {
-                    filedata(a,15) = (*ds.soil_infil_rate).at(irow,icol);
+    std::vector<std::string> parts(nparts);
+    const arma::Mat<double>& conc0 = (*ds.conc_SW)[0];
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long ip = 0; ip < static_cast<long>(nparts); ip++) {
+        size_t rows = 0;
+        for (unsigned int icol = cut[ip]; icol < cut[ip + 1]; icol++) rows += cnt[icol];
+        std::string& out = parts[ip];
+        out.reserve(rows * (ncols_out * 18 + 8));
+        char line[1024];
+        double v[16];
+        for (unsigned int icol = cut[ip]; icol < cut[ip + 1]; icol++) {
+            if (!cnt[icol]) continue;
+            const unsigned int gcol = icol + ds.col_offset;   // global column
+            for (unsigned int irow = 1; irow <= NROWS; irow++) {
+                if (!printed(irow, icol)) continue;
+                v[0] = irow;
+                v[1] = gcol;
+                v[2] = gcol * (ds.dxy) + (ds.XLLCORNER);
+                v[3] = irow * (ds.dxy) + (ds.YLLCORNER);
+                v[4] = (*ds.z).at(irow, icol);
+                v[5] = (*ds.z).at(irow, icol) - zb(irow, icol);
+                v[6] = (*ds.ux).at(irow, icol);
+                v[7] = (*ds.uy).at(irow, icol);
+                v[8] = (*ds.qx).at(irow, icol) * ds.dxy;
+                v[9] = (*ds.qy).at(irow, icol) * ds.dxy;
+                v[10] = (*ds.us).at(irow, icol);
+                v[11] = conc0.at(irow, icol);                 // only conc_SW[0] is printed
+                v[12] = (*ds.fe_1).at(irow, icol);
+                v[13] = (*ds.fn_1).at(irow, icol);
+                v[14] = (*ds.twetimetracer).at(irow, icol);
+                if (soil) v[15] = (*ds.soil_infil_rate).at(irow, icol);
+                char* p = line;
+                for (int k = 0; k < ncols_out; k++) {
+                    p = put_num(p, v[k]);
+                    *p++ = (k + 1 < ncols_out) ? ',' : '\n';
                 }
-                a = a + 1;
+                out.append(line, static_cast<size_t>(p - line));
             }
         }
     }
@@ -123,7 +180,7 @@ bool write_results(
         "ux [m/s]", "uy [m/s]", "qx * dxy [m3/sec]", "qy * dxy [m3/sec]",
         "us [m/s]", "conc_SW [mg/l]", "fe_1 [m2/s]", "fn_1 [m2/s]",
         "twetimetracer [sec]"};
-    if (ds.soil_infiltration_enabled) header.push_back("soil_infil_rate [m/s]");
+    if (soil) header.push_back("soil_infil_rate [m/s]");
     std::string head;
     for (size_t i = 0; i < header.size(); i++) {
         head += header[i];
@@ -133,19 +190,18 @@ bool write_results(
 
     // A run with no wet cell at all keeps the legacy single row of zeros.
     const double total_rows = mpi_domain.global_sum(static_cast<double>(nwet));
-    std::ostringstream body;
-    if (nwet > 0) {
-        filedata.save(body, arma::csv_ascii);
-    } else if (total_rows == 0.0 && mpi_domain.is_root()) {
-        arma::mat zero_row(1, ncols_out, arma::fill::zeros);
-        zero_row.save(body, arma::csv_ascii);
+    if (mpi_domain.is_root()) {
+        if (total_rows == 0.0) {
+            for (int k = 0; k < ncols_out; k++) head += (k + 1 < ncols_out) ? "0," : "0\n";
+        }
+    } else {
+        head.clear();
     }
-    std::string text = body.str();
-    if (mpi_domain.is_root()) text.insert(0, head);
 
 #ifdef USE_MPI
     if (mpi_domain.parallel()) {
-        unsigned long long mine = text.size(), before = 0;
+        unsigned long long mine = head.size(), before = 0;
+        for (const auto& t : parts) mine += t.size();
         MPI_Exscan(&mine, &before, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
         if (mpi_domain.is_root()) before = 0;
         MPI_File fh;
@@ -154,13 +210,18 @@ bool write_results(
         int ok = (rc == MPI_SUCCESS) ? 1 : 0;
         if (ok) {
             MPI_File_set_size(fh, 0);   // truncate an older file of the same name
-            const size_t CH = size_t(1) << 30;
-            for (size_t k = 0; k < text.size(); k += CH) {
-                const int n = static_cast<int>(std::min(CH, text.size() - k));
-                if (MPI_File_write_at(fh, static_cast<MPI_Offset>(before + k),
-                                      text.data() + k, n, MPI_CHAR,
-                                      MPI_STATUS_IGNORE) != MPI_SUCCESS) ok = 0;
-            }
+            unsigned long long off = before;
+            auto put = [&](const std::string& t) {
+                const size_t CH = size_t(1) << 30;
+                for (size_t k = 0; k < t.size(); k += CH) {
+                    const int n = static_cast<int>(std::min(CH, t.size() - k));
+                    if (MPI_File_write_at(fh, static_cast<MPI_Offset>(off + k), t.data() + k, n,
+                                          MPI_CHAR, MPI_STATUS_IGNORE) != MPI_SUCCESS) ok = 0;
+                }
+                off += t.size();
+            };
+            put(head);
+            for (const auto& t : parts) put(t);
             MPI_File_close(&fh);
         }
         int all_ok = 0;
@@ -171,6 +232,7 @@ bool write_results(
 
     std::ofstream f(tprint, std::ios::binary | std::ios::trunc);
     if (!f.is_open()) return false;
-    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    f.write(head.data(), static_cast<std::streamsize>(head.size()));
+    for (const auto& t : parts) f.write(t.data(), static_cast<std::streamsize>(t.size()));
     return f.good();
 }

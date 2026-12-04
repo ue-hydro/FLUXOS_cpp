@@ -78,7 +78,7 @@ OMP_NUM_THREADS=8 mpirun -np 4 ./build_mpi/bin/fluxos_mpi Working_example/modset
 mpirun -np 4 ./build_gpu_mpi/bin/fluxos_cuda Working_example/modset.json   # 4 GPUs (1 process per GPU)
 ```
 
-All modes give the same results (OpenMP/MPI byte-identical; GPU within ~1e-11 m).
+OpenMP and MPI runs are byte-identical; GPU runs match the CPU to ~1e-11 m on grids of 2.5 m and coarser (finer grids amplify rounding into local cm-dm differences, between any two builds; totals agree).
 
 **Tidal / sea-level boundary (regular mesh).** An optional
 `BOUNDARY_CONDITIONS.WATER_LEVEL` block in the modset imposes a time series of

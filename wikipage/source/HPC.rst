@@ -247,6 +247,9 @@ of the grid, equal-width strips leave most ranks idle. Every
 per column; if a new split cuts the busiest rank's work by more than
 ``FLUXOS_REBALANCE_GAIN``, the strip edges move and the columns migrate to
 their new owners. Values are moved, never recomputed: results stay identical.
+GPU builds leave it off unless ``FLUXOS_REBALANCE_STEPS`` is set: each move
+copies the whole state off and back onto the GPUs, which on the A100
+benchmark cost more than the better balance saved.
 
 Runtime switches (environment variables):
 
@@ -261,7 +264,7 @@ Runtime switches (environment variables):
      - ``1``
      - ``0`` computes every cell every step (for testing)
    * - ``FLUXOS_REBALANCE_STEPS``
-     - ``200``
+     - ``200`` (CPU), ``0`` (GPU)
      - steps between load-balance checks; ``0`` = equal-width strips
    * - ``FLUXOS_REBALANCE_GAIN``
      - ``0.15``
