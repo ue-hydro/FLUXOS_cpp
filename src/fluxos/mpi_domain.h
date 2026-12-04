@@ -83,6 +83,10 @@ public:
                           double* recv_w, double* recv_e,
                           size_t count, Mode mode);
 
+    // Exchange of small byte arrays with both neighbours (n bytes each way).
+    void exchange_bytes(const unsigned char* send_w, const unsigned char* send_e,
+                        unsigned char* recv_w, unsigned char* recv_e, size_t n);
+
     double global_min(double v) const;
     double global_max(double v) const;
     double global_sum(double v) const;

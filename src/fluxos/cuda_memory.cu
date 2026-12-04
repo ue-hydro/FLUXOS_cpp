@@ -167,6 +167,8 @@ void CudaMemoryManager::allocate_and_upload(GlobVar& ds)
     dalloc(&g.d_w1, g.ntiles, bytes_);  dalloc(&g.d_w2, g.ntiles, bytes_);
     dalloc(&g.d_wnew, g.ntiles, bytes_); dalloc(&g.d_touched, g.ntiles, bytes_);
     dalloc(&g.d_act, g.ntiles, bytes_);
+    dalloc(&g.d_edge_send, 2 * (size_t)g.ntr, bytes_);
+    dalloc(&g.d_edge_recv, 2 * (size_t)g.ntr, bytes_);
     dalloc(&g.d_active_count, 1, bytes_);
     dalloc(&g.d_blk_min, g.ntiles, bytes_); dalloc(&g.d_blk_max, g.ntiles, bytes_);
     dalloc(&g.d_red, 2, bytes_);
@@ -192,6 +194,7 @@ void CudaMemoryManager::deallocate()
     dfree(g.d_ldry); dfree(g.d_neumann); dfree(g.d_ldry_prev); dfree(g.d_wl_mask);
     dfree(g.d_soil_rate); dfree(g.d_soil_Ks); dfree(g.d_soil_f0); dfree(g.d_soil_k); dfree(g.d_soil_twet);
     dfree(g.d_w1); dfree(g.d_w2); dfree(g.d_wnew); dfree(g.d_touched); dfree(g.d_act);
+    dfree(g.d_edge_send); dfree(g.d_edge_recv);
     dfree(g.d_active_count); dfree(g.d_blk_min); dfree(g.d_blk_max); dfree(g.d_red);
     dfree(g.d_wl_ir); dfree(g.d_wl_ic); dfree(g.d_wl_irin); dfree(g.d_wl_icin);
     dfree(g.d_wl_dv); dfree(g.d_wl_vol);

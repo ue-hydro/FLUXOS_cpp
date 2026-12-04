@@ -37,6 +37,7 @@
 #include <string>
 
 #include "read_functions.h"
+#include <cstdlib>
 #include "common.h"
 
 bool read_modset(
@@ -230,25 +231,28 @@ bool read_geo(
     // Read DEM from file and store in ds.zb
     if (myfile.is_open()) //if the file is open
     {
+        // Fast tokenizer (strtof straight to float, as the former
+        // stringstream >> float): large street-scale DEMs have 1e8 values.
         irow = ds.NROWS;
-        while (! myfile.eof() ) //while the end of file is NOT reached
+        while (std::getline(myfile, line))
         {
-            std::stringstream str_strm;
-            getline (myfile,line); //get one line from the file
-            str_strm << line; //convert the string s into stringstream
-            
+            if (irow < 1) break;
+            const char* c = line.c_str();
             icol = 1;
-            while(!str_strm.eof()) {
-                str_strm >> temp_str; //take words into temp_str one by one
-                if(std::stringstream(temp_str) >> temp_float) { //try to convert string to int
-                    zb_raw.at(irow,icol) = temp_float;  // For now -99999 is set as 99999 to act like a wall using abs
-                    //std::cout << std::to_string(irow) + ", "+ std::to_string(icol) + ", "+ std::to_string(zb_raw.at(irow,icol)) << std::endl;
+            while (*c) {
+                while (*c == ' ' || *c == '\t' || *c == '\r' || *c == ',') c++;
+                if (!*c) break;
+                char* end = nullptr;
+                temp_float = std::strtof(c, &end);
+                if (end != c) {
+                    if (icol <= (int)ds.NCOLS) zb_raw.at(irow,icol) = temp_float;
+                    c = end;
+                } else {
+                    while (*c && *c != ' ' && *c != '\t') c++;   // not a number
                 }
                 icol++;
-                temp_str = ""; //clear temp string
             }
-            str_strm.str(std::string());
-            irow--;
+            if (icol > 1) irow--;
         }
         myfile.close(); //closing the file
         msg = "Successful loading of DEM file: " + ds.dem_file;

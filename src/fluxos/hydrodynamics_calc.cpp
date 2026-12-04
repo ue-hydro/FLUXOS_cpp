@@ -68,12 +68,12 @@ fx::Grid make_grid(GlobVar& ds)
 // a step only if it, or one of its 8 neighbour tiles, held water (h >= hdry)
 // at the end of either of the two previous steps, or is touched by forcing
 // (inflow cell, stage-boundary cells; rain or soil infiltration touch every
-// tile). Every other cell is dry, has dry neighbours and already holds the
+// tile). Across a strip edge the neighbour rank's edge tiles count as
+// neighbours (their wet flags are exchanged every step). Every other cell is dry, has dry neighbours and already holds the
 // all-dry values (zero fluxes, zero discharge, unchanged surface), so
 // computing it again would rewrite the same numbers: skipping it leaves the
 // results bit-for-bit identical while the cost follows the wet area instead
-// of the whole grid. Tiles on a strip edge shared with another MPI rank are
-// always processed. FLUXOS_DRY_SKIP=0 turns the skipping off.
+// of the whole grid. FLUXOS_DRY_SKIP=0 turns the skipping off.
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -148,6 +148,21 @@ void tiles_begin_step(GlobVar& ds)
         std::fill(T.act.begin(), T.act.end(), 1);
     } else {
         std::fill(T.act.begin(), T.act.end(), 0);
+        // Water in the neighbour ranks' edge tiles (west / east of the strip)
+        std::vector<unsigned char> sw(T.ntr), se(T.ntr), rw(T.ntr, 0), re(T.ntr, 0);
+        for (unsigned int r = 0; r < T.ntr; r++) {
+            const size_t kw = r, ke = r + static_cast<size_t>(T.ntc - 1) * T.ntr;
+            sw[r] = T.w1[kw] | T.w2[kw] | T.touched[kw];
+            se[r] = T.w1[ke] | T.w2[ke] | T.touched[ke];
+        }
+        mpi_domain.exchange_bytes(sw.data(), se.data(), rw.data(), re.data(), T.ntr);
+        for (unsigned int r = 0; r < T.ntr; r++) {
+            const unsigned int ra = r ? r - 1 : 0, rb = std::min(r + 1, T.ntr - 1);
+            for (unsigned int q = ra; q <= rb; q++) {
+                if (rw[r]) T.act[q] = 1;
+                if (re[r]) T.act[q + static_cast<size_t>(T.ntc - 1) * T.ntr] = 1;
+            }
+        }
         for (unsigned int tc = 0; tc < T.ntc; tc++) {
             for (unsigned int tr = 0; tr < T.ntr; tr++) {
                 const size_t k = tr + static_cast<size_t>(tc) * T.ntr;
@@ -159,11 +174,6 @@ void tiles_begin_step(GlobVar& ds)
                         T.act[r + static_cast<size_t>(c) * T.ntr] = 1;
             }
         }
-        // strip edges shared with another rank
-        if (mpi_domain.west >= 0)
-            for (unsigned int r = 0; r < T.ntr; r++) T.act[r] = 1;
-        if (mpi_domain.east >= 0)
-            for (unsigned int r = 0; r < T.ntr; r++) T.act[r + static_cast<size_t>(T.ntc - 1) * T.ntr] = 1;
     }
     T.list.clear();
     for (size_t k = 0; k < nt; k++)

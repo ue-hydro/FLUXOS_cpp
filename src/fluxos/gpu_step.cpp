@@ -29,7 +29,9 @@
 
 #include "gpu_step.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <set>
@@ -158,6 +160,15 @@ void gpu_courant(GlobVar& ds, CudaMemoryManager& cm, double& dt_min, double& h_m
     cm.update_scalars(ds);
     CudaGridData& g = cm.grid;
     const bool all = !g.tiles_enabled || g.tiles_all || g.tile_steps < 2;
+    if (!all && mpi_domain.size > 1) {
+        // neighbour ranks' edge-tile wet flags (a few hundred bytes)
+        std::vector<unsigned char> snd(2 * (size_t)g.ntr), rcv(2 * (size_t)g.ntr, 0);
+        gpu_k_edge_flags(g);
+        cuda_copy_d2h(snd.data(), g.d_edge_send, snd.size());
+        mpi_domain.exchange_bytes(snd.data(), snd.data() + g.ntr,
+                                  rcv.data(), rcv.data() + g.ntr, g.ntr);
+        cuda_copy_h2d(g.d_edge_recv, rcv.data(), rcv.size());
+    }
     gpu_k_tiles_begin(g, all, mpi_domain.west >= 0, mpi_domain.east >= 0);
     gpu_k_courant(g, dt_min, h_max);
 }

@@ -25,7 +25,10 @@
 
 #include "cuda_memory.h"
 
-// Active tiles of the coming step (all = rain / soil / warm-up)
+// Wet flags of the first / last tile column -> d_edge_send [west | east]
+void gpu_k_edge_flags(CudaGridData& g);
+// Active tiles of the coming step (all = rain / soil / warm-up); with
+// neighbours, d_edge_recv holds their edge-tile wet flags.
 void gpu_k_tiles_begin(CudaGridData& g, bool all, bool west_nbr, bool east_nbr);
 
 // Courant condition over the active tiles -> local min dt, max depth

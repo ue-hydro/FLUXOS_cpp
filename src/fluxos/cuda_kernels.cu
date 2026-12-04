@@ -88,10 +88,21 @@ __device__ __forceinline__ bool tile_cell(const TileGeo& t, unsigned int k,
 __device__ __forceinline__ unsigned int tid2() { return threadIdx.x + threadIdx.y * blockDim.x; }
 
 // ------------------------------------------------------------------- tiles
+__global__ void k_edge_flags(const unsigned char* w1, const unsigned char* w2,
+                             const unsigned char* touched, unsigned int ntr,
+                             unsigned int ntc, unsigned char* out)
+{
+    const unsigned int r = blockIdx.x * blockDim.x + threadIdx.x;
+    if (r >= ntr) return;
+    const size_t kw = r, ke = r + (size_t)(ntc - 1) * ntr;
+    out[r] = w1[kw] | w2[kw] | touched[kw];
+    out[ntr + r] = w1[ke] | w2[ke] | touched[ke];
+}
+
 __global__ void k_tiles_begin(unsigned char* act, const unsigned char* w1,
                               const unsigned char* w2, const unsigned char* touched,
                               unsigned int ntr, unsigned int ntc, int all,
-                              int west_nbr, int east_nbr,
+                              int west_nbr, int east_nbr, const unsigned char* edge_recv,
                               unsigned long long* active_count)
 {
     const size_t k = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
@@ -107,7 +118,11 @@ __global__ void k_tiles_begin(unsigned char* act, const unsigned char* w1,
                 const size_t j = r + (size_t)c * ntr;
                 if (w1[j] | w2[j] | touched[j]) { a = 1; break; }
             }
-        if ((tc == 0 && west_nbr) || (tc == ntc - 1 && east_nbr)) a = 1;
+        // neighbour ranks' edge tiles (rows tr-1..tr+1)
+        for (unsigned int r = ra; r <= rb && !a; r++) {
+            if (tc == 0 && west_nbr && edge_recv[r]) a = 1;
+            if (tc == ntc - 1 && east_nbr && edge_recv[ntr + r]) a = 1;
+        }
     }
     act[k] = a;
     if (a) atomicAdd(active_count, 1ULL);
@@ -356,9 +371,17 @@ void gpu_k_tiles_begin(CudaGridData& c, bool all, bool west_nbr, bool east_nbr)
     const unsigned int blocks = static_cast<unsigned int>((c.ntiles + threads - 1) / threads);
     k_tiles_begin<<<blocks, threads>>>(c.d_act, c.d_w1, c.d_w2, c.d_touched,
                                        c.ntr, c.ntc, all ? 1 : 0,
-                                       west_nbr ? 1 : 0, east_nbr ? 1 : 0, c.d_active_count);
+                                       west_nbr ? 1 : 0, east_nbr ? 1 : 0, c.d_edge_recv,
+                                       c.d_active_count);
     CUDA_LAUNCH_CHECK();
     c.tile_steps++;
+}
+
+void gpu_k_edge_flags(CudaGridData& c)
+{
+    const unsigned int b = 256, nb = (c.ntr + b - 1) / b;
+    k_edge_flags<<<nb, b>>>(c.d_w1, c.d_w2, c.d_touched, c.ntr, c.ntc, c.d_edge_send);
+    CUDA_LAUNCH_CHECK();
 }
 
 void gpu_k_courant(CudaGridData& c, double& dt_min, double& h_max)

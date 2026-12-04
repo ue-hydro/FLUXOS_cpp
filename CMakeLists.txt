@@ -136,8 +136,20 @@ IF (UNIX)
 		set(CMAKE_CUDA_STANDARD 17)
 
 		# CUDA compile flags
+		# --use_fast_math changes sqrt/division/pow rounding and flushes
+		# denormals: GPU results then drift from the CPU build. Off by default.
+		option(FLUXOS_CUDA_FAST_MATH "CUDA --use_fast_math" OFF)
+		# FMA contraction (default ON) is fast and accurate; OFF reproduces
+		# the CPU arithmetic more closely (for verification runs).
+		option(FLUXOS_CUDA_FMAD "CUDA fused multiply-add contraction" ON)
 		IF(MODE_release MATCHES ON)
-			set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -O3 --use_fast_math --expt-relaxed-constexpr")
+			set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -O3 --expt-relaxed-constexpr")
+			IF(FLUXOS_CUDA_FAST_MATH)
+				set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --use_fast_math")
+			ENDIF()
+			IF(NOT FLUXOS_CUDA_FMAD)
+				set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --fmad=false")
+			ENDIF()
 		ELSE()
 			set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -g -G --expt-relaxed-constexpr")
 		ENDIF()

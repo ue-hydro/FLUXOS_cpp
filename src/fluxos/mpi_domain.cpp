@@ -168,6 +168,23 @@ void MPIDomain::exchange(const std::vector<double*>& dfields,
     }
 }
 
+void MPIDomain::exchange_bytes(const unsigned char* send_w, const unsigned char* send_e,
+                               unsigned char* recv_w, unsigned char* recv_e, size_t n)
+{
+#ifdef USE_MPI
+    if (size == 1) return;
+    const int c = static_cast<int>(n);
+    const int to_e = (east >= 0) ? east : MPI_PROC_NULL;
+    const int to_w = (west >= 0) ? west : MPI_PROC_NULL;
+    MPI_Sendrecv(send_e, c, MPI_UNSIGNED_CHAR, to_e, 103,
+                 recv_w, c, MPI_UNSIGNED_CHAR, to_w, 103, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    MPI_Sendrecv(send_w, c, MPI_UNSIGNED_CHAR, to_w, 104,
+                 recv_e, c, MPI_UNSIGNED_CHAR, to_e, 104, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+#else
+    (void)send_w; (void)send_e; (void)recv_w; (void)recv_e; (void)n;
+#endif
+}
+
 double MPIDomain::global_min(double v) const
 {
 #ifdef USE_MPI

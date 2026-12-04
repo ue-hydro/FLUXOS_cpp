@@ -62,6 +62,7 @@ struct CudaGridData {
     unsigned char *d_w1 = nullptr, *d_w2 = nullptr, *d_wnew = nullptr;
     unsigned char *d_touched = nullptr, *d_act = nullptr;
     unsigned long long *d_active_count = nullptr;
+    unsigned char *d_edge_send = nullptr, *d_edge_recv = nullptr;   // [west | east], ntr each
     bool tiles_enabled = true, tiles_all = false;
     unsigned long long tile_steps = 0;
 
