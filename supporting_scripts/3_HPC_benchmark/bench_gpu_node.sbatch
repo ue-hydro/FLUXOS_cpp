@@ -17,7 +17,7 @@ KIT=$BASE/kit
 RUN=$BASE/run_$SLURM_JOB_ID
 mkdir -p "$RUN"; cd "$RUN"
 RES=$RUN/results.csv
-echo "case,backend,ranks,threads_or_gpus,steps,cells,wall_s,output_s,mcell_steps_s,active_pct,status" > "$RES"
+echo "case,label,backend,ranks,threads_or_gpus,steps,cells,wall_s,output_s,mcell_steps_s,active_pct,rebalances,status" > "$RES"
 nvidia-smi -L; lscpu | grep -E "Model name|^CPU\(s\)"
 
 # ---- build on this node --------------------------------------------------
@@ -59,7 +59,8 @@ run () {
   mcs=$(sed -E 's/.* ([0-9.]+) Mcell-steps.*/\1/' <<<"$p")
   act=$(sed -E 's/.*active tiles ([0-9.]+)%.*/\1/' <<<"$p")
   [ -z "$p" ] && st=fail
-  echo "$c,$kind,$n,$t,$steps,$cells,$wall,$outp,$mcs,$act,$st" >> "$RES"
+  local nrb; nrb=$(grep -c "^Rebalance" "$log")
+  echo "$c,$label,$kind,$n,$t,$steps,$cells,$wall,$outp,$mcs,$act,$nrb,$st" >> "$RES"
   echo "[$(date +%T)] $c $label: ${p:-FAILED (see $log)}"
 }
 cmp_out () { python3 "$KIT/compare_outputs.py" "$RUN/cases/$1/out_$2" "$RUN/cases/$1/out_$3" | tail -4; }
@@ -85,6 +86,12 @@ for c in alc5 alc2p5 alc1p25 alc0p625 alc1p25_rain; do
 done
 run alc1p25 gpu1_noskip 1 1 gpu FLUXOS_DRY_SKIP=0
 run alc1p25 cpu1x128_noskip 1 128 cpu FLUXOS_DRY_SKIP=0
+# load balancing off (equal-width strips) for comparison
+for c in alc2p5 alc1p25 alc0p625; do
+  run $c gpu4_norebal 4 4 gpu FLUXOS_REBALANCE_STEPS=0
+  run $c cpu4x32_norebal 4 32 cpu FLUXOS_REBALANCE_STEPS=0
+done
+echo "== alc2p5 GPU 4 balanced vs not (must be identical)"; cmp_out alc2p5 gpu4 gpu4_norebal
 echo "== alc1p25 GPU 1 vs 4 GPUs"; cmp_out alc1p25 gpu1 gpu4
 
 # keep the logs and the table, drop the model outputs of the big cases
