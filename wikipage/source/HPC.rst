@@ -122,7 +122,7 @@ Example SLURM script for GPU-accelerated runs:
    #SBATCH --nodes=2
    #SBATCH --ntasks-per-node=4
    #SBATCH --gres=gpu:4
-   #SBATCH --cpus-per-task=2
+   #SBATCH --cpus-per-task=8
    #SBATCH --time=24:00:00
    #SBATCH --partition=gpu
 
@@ -135,8 +135,8 @@ Example SLURM script for GPU-accelerated runs:
 
    export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}
 
-   # Run (each MPI rank uses one GPU)
-   srun --mpi=pmix ./build/bin/fluxos_mpi ./input/modset.json
+   # Run (each MPI rank uses one GPU; the CUDA+MPI binary is fluxos_cuda)
+   srun --gpus-per-task=1 ./build/bin/fluxos_cuda ./input/modset.json
 
 PBS Job Script
 ^^^^^^^^^^^^^^
@@ -207,42 +207,74 @@ Domain Decomposition
 
 **Regular Mesh:**
 
-FLUXOS uses 2D Cartesian domain decomposition:
-
-* The global domain is automatically divided among MPI processes
-* MPI_Cart_create establishes the process topology
-* Each process computes a local subdomain with ghost cells
-* Ghost cells are exchanged at each time step
-
-.. code-block:: text
-
-   Global Domain (1000 x 1000 cells)
-   ┌─────────────┬─────────────┐
-   │  Process 0  │  Process 1  │
-   │  500x500    │  500x500    │
-   ├─────────────┼─────────────┤
-   │  Process 2  │  Process 3  │
-   │  500x500    │  500x500    │
-   └─────────────┴─────────────┘
-
-Ghost Cell Exchange
-^^^^^^^^^^^^^^^^^^^
-
-Each subdomain maintains ghost cells (halo regions) from neighboring processes:
+The grid is cut into **strips of whole columns**, one strip per MPI rank (and
+one GPU per rank in the CUDA build). Every rank holds its interior columns
+plus one ghost column on each side. Rank 0 reads the DEM, boundary files and
+restart file once, builds the initial state exactly as a serial run does, and
+sends each rank its strip; the other ranks never read the DEM.
 
 .. code-block:: text
 
-   ┌─────────────────────────────┐
-   │  Ghost cells (from north)   │
-   ├───┬───────────────────┬─────┤
-   │ G │                   │ G   │
-   │ h │   Local domain    │ h   │
-   │ o │                   │ o   │
-   │ s │                   │ s   │
-   │ t │                   │ t   │
-   ├───┴───────────────────┴─────┤
-   │  Ghost cells (from south)   │
-   └─────────────────────────────┘
+   Global domain (NROWS x NCOLS)
+   ┌──────────┬──────┬────────────────┬──────────┐
+   │ rank 0   │ r. 1 │ rank 2         │ rank 3   │   strip widths follow
+   │          │      │                │          │   the wet work, not the
+   │ cols     │      │                │          │   number of columns
+   └──────────┴──────┴────────────────┴──────────┘
+        ghost column exchanged with each neighbour, twice per time step
+
+Per time step a rank swaps one column of the state (z, h, qx, qy, us, wet
+flag) after the depth update and one column of north-face fluxes after the
+flux sweep. Fields are column-major, so a strip edge is a contiguous block:
+no packing of strided rows.
+
+* Results are **bit-for-bit identical** to a serial run, for any number of
+  ranks (checked on the Alcácer test case, 1-8 ranks, tide + Manning).
+* Every rank needs at least 2 columns.
+* The time step (Courant condition) is the global minimum over all ranks.
+
+**Dry-tile skipping:** cells are grouped in tiles of 32 rows x 8 columns. A
+tile is computed only if it, or a neighbouring tile (also across a strip
+edge), held water in the last two steps, or is touched by forcing (inflow
+cell, stage-boundary cells; rain and soil infiltration touch every tile).
+All other cells are dry with dry neighbours and already hold the all-dry
+values, so skipping them leaves the results identical while the cost
+follows the wet area instead of the whole grid.
+
+**Dynamic load balancing:** because the water occupies a small, moving part
+of the grid, equal-width strips leave most ranks idle. Every
+``FLUXOS_REBALANCE_STEPS`` steps the ranks share the number of active tiles
+per column; if a new split cuts the busiest rank's work by more than
+``FLUXOS_REBALANCE_GAIN``, the strip edges move and the columns migrate to
+their new owners. Values are moved, never recomputed: results stay identical.
+
+Runtime switches (environment variables):
+
+.. list-table::
+   :widths: 35 15 50
+   :header-rows: 1
+
+   * - Variable
+     - Default
+     - Meaning
+   * - ``FLUXOS_DRY_SKIP``
+     - ``1``
+     - ``0`` computes every cell every step (for testing)
+   * - ``FLUXOS_REBALANCE_STEPS``
+     - ``200``
+     - steps between load-balance checks; ``0`` = equal-width strips
+   * - ``FLUXOS_REBALANCE_GAIN``
+     - ``0.15``
+     - minimum relative cut of the busiest rank's load to move columns
+   * - ``FLUXOS_REBALANCE_MAX_COLS_FACTOR``
+     - ``3``
+     - a strip never exceeds this x the average width (memory per rank/GPU)
+   * - ``FLUXOS_CUDA_AWARE_MPI``
+     - ``0``
+     - ``1`` passes GPU buffers straight to MPI (CUDA-aware MPI only)
+   * - ``FLUXOS_GPU_DEVICE``
+     - node-local rank
+     - force the GPU index of a single-process run
 
 **Triangular Mesh Decomposition:**
 
@@ -256,12 +288,11 @@ For unstructured triangular meshes, domain decomposition uses graph-based partit
 CUDA GPU on HPC Clusters
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-When using CUDA on HPC clusters:
-
-* Each MPI rank is assigned one GPU
-* Host-device transfers occur at forcing and output steps
-* CFL reduction uses device-side block reduction followed by host-side MPI reduction
-* For multi-GPU nodes, use ``CUDA_VISIBLE_DEVICES`` or let MPI rank assignment handle GPU selection
+See :doc:`CUDA`. In short: build with ``-DUSE_CUDA=ON -DUSE_MPI=ON``, start
+one MPI rank per GPU (``srun --gpus-per-task=1`` or ``mpirun``), and each
+rank picks GPU ``node-local rank % visible GPUs``. The model state stays on
+the GPU for the whole run; only the ghost columns cross between GPUs every
+step, and the results are copied to the host at print steps.
 
 Performance Optimization
 ------------------------
@@ -310,30 +341,15 @@ Memory Considerations
 Parallel Output
 ---------------
 
-FLUXOS supports two parallel output modes:
+Every rank formats the wet cells of its own strip and all ranks write their
+blocks of the same ``<time>.txt`` file in parallel (MPI-IO, offsets from an
+exclusive prefix sum). Strips are whole columns and the file lists cells
+column by column, so the file is **identical** to the one of a serial run:
+the reading and plotting scripts need no change.
 
-**Gathered Output (Default)**
-
-* All data gathered to root process for writing
-* Simpler file format, single output file
-* Suitable for moderate domain sizes
-
-**Parallel Output**
-
-* Each process writes its own portion
-* Creates multiple files plus a manifest
-* Better scalability for very large domains
-
-Output files are named:
-
-.. code-block:: text
-
-   Results/
-   ├── 3600.txt              # Gathered output (single file)
-   ├── 3600_rank0.txt        # Parallel output (per-process)
-   ├── 3600_rank1.txt
-   ├── 3600_manifest.txt     # Manifest listing all files
-   └── ...
+Text output is large on fine grids (about 250 bytes per wet cell per print).
+For street-scale runs keep ``PRINT_STEP`` coarse and ``H_MIN_TO_PRINT`` above
+a few centimetres.
 
 Troubleshooting
 ---------------
@@ -356,7 +372,8 @@ Common Issues
 **Poor scaling:**
 
 * Check that ghost cell exchange is not dominating
-* Ensure load balance (equal subdomain sizes)
+* Check the ``Rebalance`` lines in the log and the ``active tiles`` figure
+  of the ``Performance:`` line printed at the end of the run
 * Verify network bandwidth (InfiniBand recommended)
 
 **Memory errors:**

@@ -68,39 +68,51 @@ Building with CUDA
    cmake -DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON ..
    make -j$(nproc)
 
+Build options: ``-DFLUXOS_CUDA_FAST_MATH=ON`` enables ``--use_fast_math``
+(off by default: it changes the rounding of square roots, divisions and
+powers, so GPU results drift from the CPU build); ``-DFLUXOS_CUDA_FMAD=OFF``
+disables fused multiply-add for verification runs. Set the GPU architecture
+with ``-DCMAKE_CUDA_ARCHITECTURES`` (80 = A100, 90 = H100).
+
 Running with GPU
 ----------------
 
-No special command-line flags are needed. When built with ``USE_CUDA``, the GPU solver is used automatically:
+No special command-line flags are needed. When built with ``USE_CUDA``, the
+GPU solver is used automatically. The CUDA binary is ``fluxos_cuda`` (also
+when built with MPI):
 
 .. code-block:: bash
 
    # Single GPU
-   ./bin/fluxos ./input/modset.json
+   ./bin/fluxos_cuda ./input/modset.json
 
-   # With MPI (multi-GPU, one GPU per MPI rank)
-   mpirun -np 2 ./bin/fluxos_mpi ./input/modset.json
+   # Several GPUs (build with -DUSE_MPI=ON): one MPI rank per GPU
+   srun -n 4 --gpus-per-task=1 ./bin/fluxos_cuda ./input/modset.json
+   mpirun -np 4 ./bin/fluxos_cuda ./input/modset.json   # rank i -> GPU i
 
 Regular Mesh GPU Architecture
 -----------------------------
 
-The regular mesh GPU solver uses a 2D CUDA thread grid matching the domain layout:
+The GPU runs the same solver code as the CPU: every per-cell operation
+(wet/dry fluxes, update, Manning friction, stage boundary, Courant
+condition, rain, inflow, soil infiltration) is written once in
+``solver_core.h`` and compiled for both. The GPU therefore supports the
+same options as the CPU build (``MANNING_N``, ``BOUNDARY_CONDITIONS.WATER_LEVEL``,
+soil infiltration, rain), and its results match the CPU build to round-off
+(fused multiply-add and the GPU ``pow``/``exp`` differ in the last bits).
 
-* **Thread block size**: 16x16 (256 threads per block)
-* **Grid size**: ``(NCOLS/16, NROWS/16)`` blocks
-* Each thread processes one cell at ``(irow, icol)``
-
-**Kernels:**
-
-1. ``cuda_courant_condition``: CFL time step with block-level parallel reduction
-2. ``cuda_hydrodynamics_calc``: Roe flux computation + state update
-3. ``cuda_ade_adjust``: Concentration adjustment for depth changes
-
-**Memory layout:**
-
-* Device memory mirrors the host ``arma::Mat<double>`` layout
-* All fields (h, z, qx, qy, etc.) allocated as contiguous 2D arrays on GPU
-* Host-device transfers occur at forcing and output steps
+* **Work units**: tiles of 32 rows x 8 columns, one CUDA block per tile,
+  ``threadIdx.x`` along the rows (contiguous in memory). Dry tiles with dry
+  neighbours are skipped (see :doc:`HPC`, dry-tile skipping).
+* **Per step**: active-tile flags -> Courant (block + grid reduction, one
+  2-number copy to the host) -> forcing kernels -> depth/wet flag ->
+  fluxes -> divergence, update and friction (one fused kernel).
+* **Memory**: the whole state lives on the GPU for the entire run, about
+  130 bytes per cell (A100 40 GB: ~250 million cells per GPU). The host
+  copy is refreshed only at print steps.
+* **Advection-dispersion** (``ADE_TRANSPORT``): runs on the CPU with the
+  GPU's flow fields, which costs a device-to-host copy per step; use the CPU
+  build for long ADE runs.
 
 Triangular Mesh GPU Architecture
 ---------------------------------
@@ -194,32 +206,40 @@ Performance Guidelines
 Multi-GPU with MPI
 ------------------
 
-For multi-GPU execution, combine ``USE_CUDA`` with ``USE_MPI``. Each MPI rank uses one GPU:
+For multi-GPU execution, combine ``USE_CUDA`` with ``USE_MPI``. Each MPI rank
+owns a strip of columns and one GPU; neighbouring GPUs swap one ghost column
+of 6 state fields and one of 3 flux fields per time step (through pinned host
+buffers, or directly with ``FLUXOS_CUDA_AWARE_MPI=1`` on a CUDA-aware MPI).
+The strips are rebalanced during the run so that every GPU gets a similar
+share of the wet area (see :doc:`HPC`, dynamic load balancing).
 
 .. code-block:: bash
 
    # Build
-   cmake -DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON ..
+   cmake -DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON -DCMAKE_CUDA_ARCHITECTURES=80 ..
    make -j$(nproc)
 
-   # Run on 4 GPUs
-   mpirun -np 4 ./bin/fluxos_mpi ./input/modset.json
+   # Run on the 4 GPUs of one node
+   srun -n 4 --gpus-per-task=1 ./bin/fluxos_cuda ./input/modset.json
 
-**SLURM example for multi-GPU:**
+**SLURM example (one node, 4 GPUs):**
 
 .. code-block:: bash
 
    #!/bin/bash
    #SBATCH --job-name=fluxos_gpu
-   #SBATCH --nodes=2
+   #SBATCH --nodes=1
    #SBATCH --ntasks-per-node=4
+   #SBATCH --cpus-per-task=8
    #SBATCH --gres=gpu:4
    #SBATCH --time=12:00:00
 
-   module load cuda/11.8
-   module load openmpi/4.1.1
+   module load foss/2023a CUDA/12.1.1 Armadillo/12.6.2-foss-2023a HDF5/1.14.0-gompi-2023a
 
-   srun ./build/bin/fluxos_mpi ./input/modset.json
+   srun --gpus-per-task=1 ./build/bin/fluxos_cuda ./input/modset.json
+
+A ready-made benchmark (CPU vs 1/2/4 GPUs on refined grids, with output
+comparison) is in ``supporting_scripts/3_HPC_benchmark``.
 
 Troubleshooting
 ---------------
