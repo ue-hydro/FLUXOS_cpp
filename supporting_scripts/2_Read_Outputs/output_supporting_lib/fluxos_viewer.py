@@ -315,6 +315,7 @@ def make_utm_to_latlon(utm_zone, northern=True):
         return p(x_arr, y_arr, inverse=True)
 
     transform.arrays = transform_arrays
+    transform.inverse = lambda lon, lat: p(lon, lat)   # (lon, lat) -> (x, y)
     return transform
 
 
@@ -334,7 +335,9 @@ def make_crs_to_latlon(crs):
     def transform_arrays(x_arr, y_arr):
         return tf.transform(x_arr, y_arr)
 
+    tf_inv = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
     transform.arrays = transform_arrays
+    transform.inverse = lambda lon, lat: tf_inv.transform(lon, lat)
     return transform
 
 
@@ -2669,11 +2672,16 @@ def _download_satellite(sw_lat, sw_lon, ne_lat, ne_lon,
 def export_webgl(dem, meta, results, mesh_type, variable, clim,
                  output_dir="fluxos_web", h_min=0.001, step=5,
                  n_particles=65536, utm_to_ll=None, sat_resolution=5,
-                 sat_zoom_boost=0):
+                 sat_zoom_boost=0, city_layer=True, city_osm_file=None):
     """Export FLUXOS results as an interactive WebGL particle viewer.
 
     Creates a directory with index.html + data files that can be served
     via any HTTP server for an earth.nullschool-style visualization.
+
+    With ``city_layer`` (default) and a georeferenced DEM, the real streets
+    and buildings of the area are fetched from OpenStreetMap and the viewer
+    shows 3-D buildings, street names and a street-by-street flood timeline
+    (see add_city_layer.py). No map data / no network → silently left out.
     """
     import json as _json
 
@@ -2917,6 +2925,39 @@ def export_webgl(dem, meta, results, mesh_type, variable, clim,
     meta_path = os.path.join(data_dir, "metadata.json")
     with open(meta_path, "w") as f:
         _json.dump(metadata, f, indent=2)
+
+    # ── City layer: real streets + buildings (OpenStreetMap) ──
+    #    Never fatal: offline machines, areas without map data or an
+    #    unusual CRS simply produce a viewer without the layer.
+    if city_layer and bbox_ll and n_frames > 0:
+        print("  Adding city layer (OpenStreetMap streets + buildings)...")
+        try:
+            try:
+                from .add_city_layer import build_city_layer
+            except ImportError:
+                from add_city_layer import build_city_layer
+            xll, yll = meta["xllcorner"], meta["yllcorner"]
+            xur, yur = xll + ncols * cs, yll + nrows * cs
+            corners = [utm_to_ll(x, y) for x in (xll, xur) for y in (yll, yur)]
+            osm_bbox = {
+                "sw_lat": min(c[1] for c in corners),
+                "sw_lon": min(c[0] for c in corners),
+                "ne_lat": max(c[1] for c in corners),
+                "ne_lon": max(c[0] for c in corners),
+            }
+            # a previous export's map download may be for another area
+            stale = os.path.join(data_dir, "city_osm.xml")
+            if os.path.exists(stale) and not city_osm_file:
+                os.remove(stale)
+            build_city_layer(
+                output_dir,
+                ll_to_xy=getattr(utm_to_ll, "inverse", None),
+                extent=(xll, yll, xur, yur),
+                osm_bbox=osm_bbox,
+                osm_file=city_osm_file,
+            )
+        except Exception as e:
+            print(f"  City layer skipped: {e}")
 
     # ── Generate HTML viewer ──────────────────────────────────
     print("  Generating WebGL viewer...")
@@ -5904,6 +5945,17 @@ Output:
              "Default: 8080",
     )
     parser.add_argument(
+        "--no-city-layer", action="store_true", default=False,
+        help="Do NOT add the real-city layer (OpenStreetMap streets and "
+             "buildings, street-by-street flood timeline) to the WebGL viewer.",
+    )
+    parser.add_argument(
+        "--city-osm-file", type=str, default=None,
+        help="Use this local OpenStreetMap XML (.osm) for the city layer "
+             "instead of downloading it — for offline machines or repeated "
+             "exports of the same area.",
+    )
+    parser.add_argument(
         "--webgl-no-serve", action="store_true", default=False,
         help="Do NOT auto-start an HTTP server and open the browser after "
              "export. Useful for batch/CI runs that only need the bundle.",
@@ -6018,6 +6070,8 @@ Output:
             step=args.webgl_step, n_particles=args.webgl_particles,
             utm_to_ll=utm_to_ll, sat_resolution=args.sat_resolution,
             sat_zoom_boost=args.sat_zoom_boost,
+            city_layer=not args.no_city_layer,
+            city_osm_file=args.city_osm_file,
         )
 
         # Auto-serve + open in browser (opt-out via --webgl-no-serve).
