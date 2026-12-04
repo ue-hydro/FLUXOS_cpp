@@ -225,7 +225,6 @@ unsigned int initiation(
             std::fmax(0.0f,(*ds.z).at(NROWS1,icol)-(*ds.zb).at(NROWS1,icol));
           (*ds.qx).at(0,icol)=0.0f;
           (*ds.qy).at(NROWS1,icol)=0.0f;
-          (*ds.qxf).at(0,icol)=0.0f;
         }
         for(irow=0;irow<=NROWS1;irow++)
         { 
@@ -243,7 +242,6 @@ unsigned int initiation(
             std::fmax(0.0f,(*ds.z).at(irow,NCOLS1)-(*ds.zb).at(irow,NCOLS1));
           (*ds.qx).at(irow,0)=0.0f;
           (*ds.qy).at(irow,NCOLS1)=0.0f;
-          (*ds.qyf).at(irow,0)=0.0f;
         }
     
     return timstart;

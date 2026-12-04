@@ -60,12 +60,7 @@ public:
     uy= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
     qx= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
     qy= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
-    qxf= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
-    qyf= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
     us= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
-    dh= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
-    dqx = std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
-    dqy= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
     //sbMROWS= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
     //sbMCOLS= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
     //cfri= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
@@ -92,7 +87,11 @@ public:
     meteo = std::unique_ptr<arma::Mat<float>>( new  arma::fmat(2000,3));
     inflow = std::unique_ptr<arma::Mat<float>>( new  arma::fmat(2000,3));
 
-    // Soil infiltration fields (Horton decay model)
+    // Soil infiltration fields: allocated by allocate_soil() only when
+    // SOIL_INFILTRATION is enabled (48 bytes per cell saved otherwise).
+  }
+  void allocate_soil() {
+    if (soil_Ks) return;
     soil_infil_rate = std::unique_ptr<arma::Mat<double>>( new arma::mat(MROWS,MCOLS,arma::fill::zeros));
     soil_Ks = std::unique_ptr<arma::Mat<double>>( new arma::mat(MROWS,MCOLS,arma::fill::zeros));
     soil_f0 = std::unique_ptr<arma::Mat<double>>( new arma::mat(MROWS,MCOLS,arma::fill::zeros));
@@ -101,17 +100,28 @@ public:
     soil_type = std::unique_ptr<arma::Mat<double>>( new arma::mat(MROWS,MCOLS,arma::fill::zeros));
   }
     size_t NROWS,NCOLS;
-    size_t MROWS,MCOLS,dxy,arbase,
+    size_t MROWS,MCOLS,
         ntim;                                       // maximum time step (seconds)
+    // Cell size [m] and cell area [m2]. Real numbers: sub-metre grids
+    // (street-scale DEMs) were truncated to 0 when these were integers.
+    double dxy = 0.0, arbase = 0.0;
+
+    // ---- domain decomposition (MPI / multi-GPU) --------------------------
+    // A rank owns the interior columns 1..NCOLS of a strip whose first
+    // column is global column col_offset + 1. Serial runs: col_offset = 0,
+    // NCOLS_global = NCOLS. icol_edge_w / icol_edge_e = local column of the
+    // global west / east domain edge (0 = owned by another rank).
+    size_t NCOLS_global = 0;
+    unsigned int col_offset = 0;
+    unsigned int icol_edge_w = 1, icol_edge_e = 0;
+    bool owns_inflow = true;                          // this rank holds the inflow cell
     float gacc = 9.80665,                           // gravitational acceleration 
         cfl,                                        // Courant condition
         cvdef, nuem;                                // for turbulence calc; nuem is molecular viscosity   
     std::unique_ptr<arma::Mat<double>> z,zb,h,
         ux,uy,                                        // velocities
         qx,qy,                                        // discharge at cell center: u*h [m3/s/m]
-        qxf,qyf,                                      // discharges at cell face: u*h [m3/s/m]
         us,                                         // shear stress velocity
-        dh,dqx ,dqy,                                  // changes in h[irow][icol], p[irow][icol] and q[irow][icol]
         //sbMROWS,sbMCOLS,                                  // for calc of weight of water (bed slope term) (solver_wet)
         ks, //cfri                                  // Friction (Chezy model is not being used for now)
         fe_1,fe_2,fe_3,fn_1,fn_2,fn_3,twetimetracer,

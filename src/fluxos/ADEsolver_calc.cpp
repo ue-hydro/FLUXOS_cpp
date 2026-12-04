@@ -79,10 +79,6 @@ void adesolver_calc(
     const arma::Mat<double>& qx = *ds.fe_1;  // discharge per unit width x (m²/s)
     const arma::Mat<double>& qy = *ds.fn_1;  // discharge per unit width y (m²/s)
 
-#ifdef USE_MPI
-    mpi_domain.exchange_ghost_cells(conc);
-#endif
-
     if (it <= 1) return;
 
     // Clamp negative concentrations and zero out thin/dry cells
@@ -108,11 +104,21 @@ void adesolver_calc(
     //
     //   All reads are from the OLD concentration field — fully parallel.
     // ────────────────────────────────────────────────────────
+    // Decomposed runs: neighbours' concentration, depth and wet flags in the
+    // ghost columns (fn_1 of the west ghost was exchanged by the hydro step).
+    mpi_domain.exchange({conc.memptr(), const_cast<double*>(h0.memptr())},
+                        {const_cast<float*>(dry.memptr())},
+                        ds.MROWS, NCOLS, MPIDomain::BOTH);
+    // global east edge on this rank (0 = owned by another rank)
+    const unsigned int edge_e = ds.icol_edge_e;
+    // north-face fluxes of the west ghost column are needed by column 1
+    const unsigned int iy_first = (mpi_domain.west >= 0) ? 0u : 1u;
+
     arma::mat flux_e(ds.MROWS, ds.MCOLS, arma::fill::zeros);
     arma::mat flux_n(ds.MROWS, ds.MCOLS, arma::fill::zeros);
 
     #pragma omp parallel for collapse(2) schedule(static)
-    for (unsigned int iy = 1; iy <= NCOLS; iy++) {
+    for (unsigned int iy = iy_first; iy <= NCOLS; iy++) {
         for (unsigned int ix = 1; ix <= NROWS; ix++) {
 
             double cp = conc(ix, iy);
@@ -163,7 +169,7 @@ void adesolver_calc(
                 double qyl = qy(ix, iy);           // hydro discharge/width at north face
 
                 // Boundary: outflow at domain edge
-                if (iy == NCOLS) {
+                if (edge_e != 0 && iy == edge_e) {
                     if (qyl > 0.0 && hp >= h_min) {
                         flux_n(ix, iy) = qyl * cp * dx;
                     }
@@ -258,8 +264,4 @@ void adesolver_calc(
             conc(ix, iy) = std::fmin(c_new, c_max);
         }
     }
-
-#ifdef USE_MPI
-    mpi_domain.exchange_ghost_cells(conc);
-#endif
 }

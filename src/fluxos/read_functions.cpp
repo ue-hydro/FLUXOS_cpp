@@ -76,14 +76,6 @@ bool read_modset(
                 logFLUXOSfile << msg + "\n";
                 return true;
             }
-#ifdef USE_CUDA
-            if (ds.manning_n > 0.0) {
-                msg = "MANNING_N is not implemented in the CUDA build; use the CPU/OpenMP build";
-                std::cout << msg << std::endl;
-                logFLUXOSfile << msg + "\n";
-                return true;
-            }
-#endif
             logFLUXOSfile << "Manning n (regular mesh bed friction) = " + std::to_string(ds.manning_n) + "\n";
         }
 
@@ -230,7 +222,7 @@ bool read_geo(
     getline (myfile,line); // YLLCORNER
     (ds.YLLCORNER) = getFloatNumberFromString(line);
     getline (myfile,line); // CELLSIZE
-    (ds.dxy) =  getIntNumberFromString(line);
+    (ds.dxy) =  getFloatNumberFromString(line);   // real: sub-metre grids allowed
     getline (myfile,line); // NODATA_VALUE
     (ds.NODATA_VALUE) =  getIntNumberFromString(line);
 

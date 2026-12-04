@@ -38,21 +38,31 @@
 #include <memory> 
 #include <chrono>
 #include <ctime> 
+#include <cstdio>
+#include <fstream>
+#include <sstream>
 
 #include "GlobVar.h"
 #include "write_results.h"
+#include "mpi_domain.h"
 
-
+// ---------------------------------------------------------------------------
+// Regular-mesh results: one CSV per print step with the wet cells.
+//
+// Each rank formats its own cells (same Armadillo number format as before).
+// Strips are whole columns and the file lists cells column by column, so
+// the ranks' blocks concatenated in rank order give exactly the file of a
+// serial run; with MPI they are written in parallel with MPI-IO at
+// precomputed offsets. irow / icol / X are global indices and coordinates.
+// ---------------------------------------------------------------------------
 bool write_results(
     GlobVar& ds, 
     int print_tag, 
     std::chrono::duration<double> elapsed_seconds)
 {
+    (void)elapsed_seconds;
+    const unsigned int NCOLS = ds.NCOLS, NROWS = ds.NROWS;
 
-    unsigned int icol,irow;
-    int a = 0;
-    double ux;
-    
     std::string tprint = ds.output_folder + "/" + std::to_string(print_tag); 
     std::string filext(".txt");
     tprint += filext;
@@ -61,68 +71,106 @@ bool write_results(
     int ncols_out = 15;
     if (ds.soil_infiltration_enabled) ncols_out = 16;
 
-    arma::mat filedataR(ds.NROWS*ds.NCOLS, ncols_out);
+    const arma::Mat<double>& zb = *ds.zb;
+    const arma::Mat<double>& h = *ds.h;
 
-    for(icol=1;icol<=ds.NCOLS;icol++)
+    // Count first: allocate only the printed rows (the full NROWS x NCOLS
+    // table cost 120 bytes per cell at every print).
+    size_t nwet = 0;
+    for (unsigned int icol = 1; icol <= NCOLS; icol++)
+        for (unsigned int irow = 1; irow <= NROWS; irow++)
+            if ((zb(irow,icol) != 0.0f) && (h.at(irow,icol) > ds.h_min_print)) nwet++;
+
+    arma::mat filedata(nwet, ncols_out);
+    size_t a = 0;
+    for (unsigned int icol = 1; icol <= NCOLS; icol++)
     {
-        for(irow=1;irow<=ds.NROWS;irow++)
+        const unsigned int gcol = icol + ds.col_offset;   // global column
+        for (unsigned int irow = 1; irow <= NROWS; irow++)
         {
-            if (((*ds.zb)(irow,icol)!=0.0f) && ((*ds.h).at(irow,icol)>ds.h_min_print))
+            if ((zb(irow,icol) != 0.0f) && (h.at(irow,icol) > ds.h_min_print))
             {
-                filedataR(a,0) = irow;
-                filedataR(a,1) = icol;
+                filedata(a,0) = irow;
+                filedata(a,1) = gcol;
 
-                filedataR(a,2) = icol * (ds.dxy) + (ds.XLLCORNER);
-                filedataR(a,3) = irow * (ds.dxy) + (ds.YLLCORNER);
+                filedata(a,2) = gcol * (ds.dxy) + (ds.XLLCORNER);
+                filedata(a,3) = irow * (ds.dxy) + (ds.YLLCORNER);
 
-                filedataR(a,4) = (*ds.z).at(irow,icol);
-                filedataR(a,5) = (*ds.z).at(irow,icol) - (*ds.zb).at(irow,icol);
-                filedataR(a,6) = (*ds.ux).at(irow,icol);
-                filedataR(a,7) = (*ds.uy).at(irow,icol);
-                filedataR(a,8) = (*ds.qx).at(irow,icol)*ds.dxy;
-                filedataR(a,9) = (*ds.qy).at(irow,icol)*ds.dxy;
-                filedataR(a,10) = (*ds.us).at(irow,icol);
+                filedata(a,4) = (*ds.z).at(irow,icol);
+                filedata(a,5) = (*ds.z).at(irow,icol) - zb(irow,icol);
+                filedata(a,6) = (*ds.ux).at(irow,icol);
+                filedata(a,7) = (*ds.uy).at(irow,icol);
+                filedata(a,8) = (*ds.qx).at(irow,icol)*ds.dxy;
+                filedata(a,9) = (*ds.qy).at(irow,icol)*ds.dxy;
+                filedata(a,10) = (*ds.us).at(irow,icol);
                 // Only prints conc_SW[0]
-                filedataR(a,11) = (*ds.conc_SW)[0].at(irow,icol); // adesolver
-                filedataR(a,12) = (*ds.fe_1).at(irow,icol);
-                filedataR(a,13) = (*ds.fn_1).at(irow,icol);
-                filedataR(a,14) = (*ds.twetimetracer).at(irow,icol);
+                filedata(a,11) = (*ds.conc_SW)[0].at(irow,icol); // adesolver
+                filedata(a,12) = (*ds.fe_1).at(irow,icol);
+                filedata(a,13) = (*ds.fn_1).at(irow,icol);
+                filedata(a,14) = (*ds.twetimetracer).at(irow,icol);
 
-                // Soil infiltration field
                 if (ds.soil_infiltration_enabled) {
-                    filedataR(a,15) = (*ds.soil_infil_rate).at(irow,icol);
+                    filedata(a,15) = (*ds.soil_infil_rate).at(irow,icol);
                 }
-
                 a = a + 1;
-
             }
         }
     }
 
-    arma::mat filedata(std::max(0,a-1), ncols_out - 1);
-    filedata = filedataR(arma::span(0,std::max(0,a-1)),arma::span(0, ncols_out - 1));
-
-    arma::field<std::string> header(filedata.n_cols);
-    header(0) = "irow [-]";
-    header(1) = "icol [-]";
-    header(2) = "Xcoord";
-    header(3) = "Ycoord";
-    header(4) = "z [m]";
-    header(5) = "h [m]";
-    header(6) = "ux [m/s]";
-    header(7) = "uy [m/s]";
-    header(8) = "qx * dxy [m3/sec]";
-    header(9) = "qy * dxy [m3/sec]";
-    header(10) = "us [m/s]";
-    header(11) = "conc_SW [mg/l]";
-    header(12) = "fe_1 [m2/s]";
-    header(13) = "fn_1 [m2/s]";
-    header(14) = "twetimetracer [sec]";
-    if (ds.soil_infiltration_enabled) {
-        header(15) = "soil_infil_rate [m/s]";
+    // Header line (Armadillo csv_name format)
+    std::vector<std::string> header = {
+        "irow [-]", "icol [-]", "Xcoord", "Ycoord", "z [m]", "h [m]",
+        "ux [m/s]", "uy [m/s]", "qx * dxy [m3/sec]", "qy * dxy [m3/sec]",
+        "us [m/s]", "conc_SW [mg/l]", "fe_1 [m2/s]", "fn_1 [m2/s]",
+        "twetimetracer [sec]"};
+    if (ds.soil_infiltration_enabled) header.push_back("soil_infil_rate [m/s]");
+    std::string head;
+    for (size_t i = 0; i < header.size(); i++) {
+        head += header[i];
+        if (i + 1 < header.size()) head += ',';
     }
+    head += '\n';
 
-    bool outwritestatus =  filedata.save(arma::csv_name(tprint,header));
-    return outwritestatus;
+    // A run with no wet cell at all keeps the legacy single row of zeros.
+    const double total_rows = mpi_domain.global_sum(static_cast<double>(nwet));
+    std::ostringstream body;
+    if (nwet > 0) {
+        filedata.save(body, arma::csv_ascii);
+    } else if (total_rows == 0.0 && mpi_domain.is_root()) {
+        arma::mat zero_row(1, ncols_out, arma::fill::zeros);
+        zero_row.save(body, arma::csv_ascii);
+    }
+    std::string text = body.str();
+    if (mpi_domain.is_root()) text.insert(0, head);
+
+#ifdef USE_MPI
+    if (mpi_domain.parallel()) {
+        unsigned long long mine = text.size(), before = 0;
+        MPI_Exscan(&mine, &before, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
+        if (mpi_domain.is_root()) before = 0;
+        MPI_File fh;
+        int rc = MPI_File_open(MPI_COMM_WORLD, tprint.c_str(),
+                               MPI_MODE_CREATE | MPI_MODE_WRONLY, MPI_INFO_NULL, &fh);
+        int ok = (rc == MPI_SUCCESS) ? 1 : 0;
+        if (ok) {
+            MPI_File_set_size(fh, 0);   // truncate an older file of the same name
+            const size_t CH = size_t(1) << 30;
+            for (size_t k = 0; k < text.size(); k += CH) {
+                const int n = static_cast<int>(std::min(CH, text.size() - k));
+                if (MPI_File_write_at(fh, static_cast<MPI_Offset>(before + k),
+                                      text.data() + k, n, MPI_CHAR,
+                                      MPI_STATUS_IGNORE) != MPI_SUCCESS) ok = 0;
+            }
+            MPI_File_close(&fh);
+        }
+        int all_ok = 0;
+        MPI_Allreduce(&ok, &all_ok, 1, MPI_INT, MPI_LAND, MPI_COMM_WORLD);
+        return all_ok != 0;
+    }
+#endif
+
+    std::ofstream f(tprint, std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) return false;
+    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return f.good();
 }
-    

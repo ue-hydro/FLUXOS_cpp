@@ -263,6 +263,10 @@ bool errflag = false;
 if (ds.inflow_file.empty())
     return errflag;
 
+// Decomposed runs: only the rank whose strip holds the inflow cell adds it
+if (!ds.owns_inflow)
+    return errflag;
+
 try{
     for (a=0;a<=(*ds.inflow).col(0).n_elem;a++){
         inflow_rowi = a;

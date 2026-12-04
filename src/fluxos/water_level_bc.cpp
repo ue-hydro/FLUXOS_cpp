@@ -24,6 +24,7 @@
 #include <string>
 
 #include "water_level_bc.h"
+#include "mpi_domain.h"
 
 namespace {
 
@@ -113,10 +114,6 @@ bool read_water_level_bc(GlobVar& ds, std::ofstream& logFLUXOSfile)
 
     if (ds.mesh_type == "triangular")
         return fail("only implemented for the regular mesh (MESH_TYPE \"regular\")");
-#ifdef USE_CUDA
-    return fail("not implemented in the CUDA build — rebuild without USE_CUDA "
-                "(OpenMP) to use a water-level boundary");
-#endif
 
     // ---- options ---------------------------------------------------------
     try {
@@ -321,6 +318,11 @@ void apply_water_level_bc(GlobVar& ds, int nchem)
 void write_water_level_bc_balance(const GlobVar& ds, double t_print)
 {
     if (!ds.wl_bc_enabled) return;
+    // Volumes are per rank (each rank re-imposes its own BC cells): sum them.
+    const double vin = mpi_domain.global_sum(ds.wl_bc_vol_in);
+    const double vout = mpi_domain.global_sum(ds.wl_bc_vol_out);
+    const double vcum = mpi_domain.global_sum(ds.wl_bc_vol_cum);
+    if (!mpi_domain.is_root()) return;
     static bool first = true;
     const std::string fname = ds.output_folder + "/water_level_bc_balance.csv";
     std::ofstream f(fname, first ? std::ios::trunc : std::ios::app);
@@ -330,6 +332,6 @@ void write_water_level_bc_balance(const GlobVar& ds, double t_print)
         first = false;
     }
     f.precision(10);
-    f << t_print << "," << ds.wl_bc_level_now << "," << ds.wl_bc_vol_in << ","
-      << ds.wl_bc_vol_out << "," << ds.wl_bc_vol_cum << "\n";
+    f << t_print << "," << ds.wl_bc_level_now << "," << vin << ","
+      << vout << "," << vcum << "\n";
 }

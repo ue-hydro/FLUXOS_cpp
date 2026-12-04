@@ -37,6 +37,15 @@
 
 #include "GlobVar.h"
 
+#include "solver_core.h"
+
+// Raw-pointer view of the regular-mesh state for the shared solver core
+fx::Grid make_grid(GlobVar& ds);
+
+// Courant condition on this rank (caller reduces across ranks)
+void courant_calc(GlobVar& ds, double& dtfl_local, double& hpall_local);
+
+// One time step of the hydrodynamic solver (CPU / OpenMP / MPI)
 void hydrodynamics_calc(
     GlobVar& ds);
 

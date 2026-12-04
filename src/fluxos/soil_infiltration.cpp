@@ -123,6 +123,7 @@ bool read_soil_map_regular(
     std::ofstream& logFLUXOSfile)
 {
     if (!soil_config.enabled) return false;
+    ds.allocate_soil();
 
     // If no soil map file, use a default soil type (ID=1) for all cells
     if (soil_config.soil_map_file.empty()) {

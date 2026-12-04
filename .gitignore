@@ -67,3 +67,5 @@ bin/dem_cache/
 
 # Sphinx build output — regenerate locally with `sphinx-build wikipage/source wikipage/build/html`
 wikipage/build/
+# local build folders
+build_*/

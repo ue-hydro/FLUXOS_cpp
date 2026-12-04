@@ -53,13 +53,12 @@ using json = nlohmann::json;
 #include "GlobVar.h"
 #include "read_functions.h"
 #include "initiate.h"
-#include "solver_drydomain.h"
-#include "solver_wetdomain.h"
 #include "hydrodynamics_calc.h"
 #include "water_level_bc.h"
 #include "ADEsolver_calc.h"
 #include "write_results.h"
 #include "mpi_domain.h"
+#include "domain_setup.h"
 
 #ifdef USE_CUDA
 #include "cuda_memory.h"
@@ -121,6 +120,7 @@ int main(int argc, char* argv[])
 #else
     bool is_root = true;
 #endif
+    mpi_domain.init();
 
     // #######################################################
     // create/Open Log file (only on root process)
@@ -178,11 +178,35 @@ int main(int argc, char* argv[])
         exit(EXIT_FAILURE);
     
     // #######################################################
-    // Initiate variables on the heap
+    // Domain decomposition (regular mesh, MPI): strips of columns
+    // #######################################################
+    bool split = false;
+#ifdef USE_MPI
+    {
+        std::string mesh_type_json = "regular";
+        auto it_mt = master_MODSET_local.find("MESH_TYPE");
+        if (it_mt != master_MODSET_local.end() && it_mt->is_string())
+            mesh_type_json = it_mt->get<std::string>();
+        split = (world_size > 1 && mesh_type_json != "triangular");
+    }
+#endif
+    if (split) {
+        if (!mpi_domain.partition(NCOLSl)) {
+            if (is_root)
+                std::cerr << "ERROR: " << mpi_domain.size << " MPI ranks for " << NCOLSl
+                          << " columns: every rank needs at least 2 columns" << std::endl;
+            mpi_domain.abort(EXIT_FAILURE);
+        }
+    } else {
+        mpi_domain.single(NCOLSl);
+    }
+
+    // #######################################################
+    // Initiate variables on the heap (this rank's strip)
     // #######################################################
     GlobVar ds(
         NROWSl+2,
-        NCOLSl+2); 
+        mpi_domain.ncols()+2);
     
     // #######################################################
     // Input/read data
@@ -234,6 +258,28 @@ int main(int argc, char* argv[])
     ds.NROWS = ds.MROWS - 2;
     ds.NCOLS = ds.MCOLS - 2;
     
+    // #######################################################
+    // Read DEM, boundaries, forcing; initial state
+    // #######################################################
+    if (split) {
+        // Small inputs on every rank
+        ntim_meteo = read_meteo(ds, logFLUXOSfile);
+        ntim_inflow = read_inflow(ds, logFLUXOSfile);
+        ds.ntim = std::max(ntim_meteo,ntim_inflow);
+        logFLUXOSfile << "Simulation time (days) = " + std::to_string(ds.ntim) + " (= " + std::to_string(ds.ntim) + " sec)\n";
+        if (ds.ade_solver == true){
+            logFLUXOSfile << "\n > ADE_solver activated";
+        }
+        nchem = 1;
+        std::vector<unsigned int> vecTemp(1);
+        chem_mobile = vecTemp;
+        chem_mobile[0] = 0;
+        // DEM, NODATA walls, stage boundary, soil map, restart: rank 0, then scattered
+        timstart = setup_decomposed_domain(ds, modset_flname, ks_input, soil_config,
+                                           nchem, logFLUXOSfile);
+        ds.tim = static_cast<double>(timstart);
+    } else {
+    setup_serial_domain(ds);
     // #######################################################
     // Read DEM
     // #######################################################    
@@ -304,13 +350,14 @@ int main(int argc, char* argv[])
         logFLUXOSfile);
     ds.hdry = (*ds.ks).at(1,1);  // temporary but basically saying that nothing will move until it reaches roughness height
 
+    // Simulation clock first: the initial stage-boundary fill below reads
+    // the level at ds.tim (it used to read the uninitialised clock).
+    ds.tim = static_cast<double>(timstart);
     // Impose the initial water level on the stage-boundary cells (no-op
     // unless BOUNDARY_CONDITIONS.WATER_LEVEL is enabled). The volume this
     // first fill adds is counted in the BC balance like any later step.
     apply_water_level_bc(ds, nchem);
-    // Simulation clock: GlobVar::tim was never initialised, so runs
-    // started from whatever was on the stack (intermittent hangs).
-    ds.tim = static_cast<double>(timstart);
+    } // end serial set-up
     print_next = timstart;
     print_next = print_next + ds.print_step;
 
@@ -451,49 +498,8 @@ int main(int argc, char* argv[])
         cuda_mem.update_scalars(ds);
         cuda_courant_condition(cuda_mem, dtfl_local, hpall_local);
 #else
-        // CPU: Parallelized Courant condition with OpenMP reduction
-        {
-            const double hdry_local = ds.hdry;
-            const double gacc_local = ds.gacc;
-            const double cfl_local = ds.cfl;
-            const size_t dxy_local = ds.dxy;
-            const unsigned int NCOLS_local = ds.NCOLS;
-            const unsigned int NROWS_local = ds.NROWS;
-
-            arma::Mat<double>& h_ref = *ds.h;
-            arma::Mat<double>& h0_ref = *ds.h0;
-            arma::Mat<float>& ldry_ref = *ds.ldry;
-            arma::Mat<float>& ldry_prev_ref = *ds.ldry_prev;
-            arma::Mat<double>& qx_ref = *ds.qx;
-            arma::Mat<double>& qy_ref = *ds.qy;
-
-            #pragma omp parallel for collapse(2) reduction(min:dtfl_local) reduction(max:hpall_local) schedule(static)
-            for(icol=1;icol<=NCOLS_local;icol++)
-            {
-                for(irow=1;irow<=NROWS_local;irow++)
-                {
-                    double hp_local = h_ref(irow,icol);
-                    h0_ref(irow,icol) = hp_local; // adesolver
-                    ldry_prev_ref(irow,icol) = ldry_ref(irow,icol); // adesolver
-
-                    if(hp_local > hdry_local)
-                    {
-                        ldry_ref(irow,icol) = 0.0f;
-                        hp_local = std::fmax(hp_local, hdry_local);
-                        hpall_local = std::fmax(hpall_local, h_ref(irow,icol));
-                        double c0_local = sqrt(gacc_local * h_ref(irow,icol));
-                        double u0_local = std::fmax(.000001, fabs(qx_ref(irow,icol) / hp_local));
-                        double v0_local = std::fmax(.000001, fabs(qy_ref(irow,icol) / hp_local));
-                        double dt_candidate = fmin(cfl_local * dxy_local / (u0_local + c0_local),
-                                                   cfl_local * dxy_local / (v0_local + c0_local));
-                        dtfl_local = fmin(dt_candidate, dtfl_local);
-                    } else
-                    {
-                        ldry_ref(irow,icol) = 1.0f;
-                    }
-                }
-            }
-        }
+        // CPU: Courant condition (OpenMP reduction, solver_core.h)
+        courant_calc(ds, dtfl_local, hpall_local);
 #endif
 
 #ifdef USE_TRIMESH
@@ -582,11 +588,11 @@ int main(int argc, char* argv[])
 #endif
         errflag = add_meteo(ds, nchem);
 
-        if (errflag) exit(EXIT_FAILURE);
+        if (errflag) mpi_domain.abort(EXIT_FAILURE);
 
         errflag = add_inflow(ds, nchem);
 
-        if (errflag) exit(EXIT_FAILURE);
+        if (errflag) mpi_domain.abort(EXIT_FAILURE);
 
         // Apply soil infiltration (after forcing, before solver)
         if (soil_config.enabled) {
@@ -802,8 +808,10 @@ int main(int argc, char* argv[])
             if(outwritestatus == true)
             {
                 write_water_level_bc_balance(ds, std::round(print_next));
+                if (is_root) {
                 std::cout << "Saved: '" << print_next << ".txt' || time step (min): " << std::to_string(ds.print_step/60) << " || Time elapsed (min): " << elapsed_seconds.count()/60 << std::endl;
                 logFLUXOSfile << "Saved: '" << print_next << ".txt' || time step (min): " << std::to_string(ds.print_step/60) << " || Time elapsed (min): " << std::to_string(elapsed_seconds.count()/60) + "\n";
+                }
                 print_next = print_next + ds.print_step;
                 start = std::chrono::system_clock::now();
 
@@ -811,7 +819,7 @@ int main(int argc, char* argv[])
             {
                 std::cout << "Problem when saving the results: " << print_next << std::endl;
                 logFLUXOSfile << "Problem when saving the results: " << print_next;
-                return 0;
+                mpi_domain.abort(EXIT_FAILURE);
             }
 
 #ifdef USE_TRIMESH
