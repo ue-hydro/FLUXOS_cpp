@@ -15,9 +15,13 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+#include <algorithm>
 #include <armadillo>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "GlobVar.h"
 #include "hydrodynamics_calc.h"
@@ -58,24 +62,141 @@ fx::Grid make_grid(GlobVar& ds)
 }
 
 // ---------------------------------------------------------------------------
+// Dry-tile skipping (exact).
+//
+// The grid is cut into tiles of TR rows x TC columns. A tile is processed in
+// a step only if it, or one of its 8 neighbour tiles, held water (h >= hdry)
+// at the end of either of the two previous steps, or is touched by forcing
+// (inflow cell, stage-boundary cells; rain or soil infiltration touch every
+// tile). Every other cell is dry, has dry neighbours and already holds the
+// all-dry values (zero fluxes, zero discharge, unchanged surface), so
+// computing it again would rewrite the same numbers: skipping it leaves the
+// results bit-for-bit identical while the cost follows the wet area instead
+// of the whole grid. Tiles on a strip edge shared with another MPI rank are
+// always processed. FLUXOS_DRY_SKIP=0 turns the skipping off.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct TileSet {
+    bool ready = false;
+    bool enabled = true;
+    bool all = false;                 // forcing touches every cell
+    unsigned int TR = 32, TC = 8;
+    unsigned int ntr = 0, ntc = 0;
+    unsigned int NROWS = 0, NCOLS = 0;
+    std::vector<unsigned char> w1, w2, wnew, touched, act;
+    std::vector<unsigned int> list;
+    unsigned long long steps = 0;
+    double active_sum = 0.0;          // sum of active fractions (statistics)
+};
+TileSet T;
+
+inline unsigned int tile_of(unsigned int irow, unsigned int icol) {
+    const unsigned int tr = (irow >= 1) ? std::min((irow - 1) / T.TR, T.ntr - 1) : 0;
+    const unsigned int tc = (icol >= 1) ? std::min((icol - 1) / T.TC, T.ntc - 1) : 0;
+    return tr + tc * T.ntr;
+}
+
+// Apply op(irow, icol) to every cell of tile k (column-major order)
+template <class Op>
+inline void for_tile(unsigned int k, Op op) {
+    const unsigned int tr = k % T.ntr, tc = k / T.ntr;
+    const unsigned int r0 = 1 + tr * T.TR, r1 = std::min(T.NROWS, (tr + 1) * T.TR);
+    const unsigned int c0 = 1 + tc * T.TC, c1 = std::min(T.NCOLS, (tc + 1) * T.TC);
+    for (unsigned int icol = c0; icol <= c1; icol++)
+        for (unsigned int irow = r0; irow <= r1; irow++)
+            op(irow, icol);
+}
+
+} // namespace
+
+void tiles_prepare(GlobVar& ds)
+{
+    T = TileSet();
+    T.NROWS = static_cast<unsigned int>(ds.NROWS);
+    T.NCOLS = static_cast<unsigned int>(ds.NCOLS);
+    T.ntr = (T.NROWS + T.TR - 1) / T.TR;
+    T.ntc = (T.NCOLS + T.TC - 1) / T.TC;
+    const size_t nt = static_cast<size_t>(T.ntr) * T.ntc;
+    if (const char* e = std::getenv("FLUXOS_DRY_SKIP"))
+        T.enabled = std::string(e) != "0";
+    T.all = !ds.meteo_file.empty() || ds.soil_infiltration_enabled;
+    T.w1.assign(nt, 0); T.w2.assign(nt, 0); T.wnew.assign(nt, 0);
+    T.touched.assign(nt, 0); T.act.assign(nt, 1);
+    if (!ds.inflow_file.empty() && ds.owns_inflow)
+        T.touched[tile_of(static_cast<unsigned int>(ds.inflow_nrow),
+                          static_cast<unsigned int>(ds.inflow_ncol))] = 1;
+    if (ds.wl_bc_enabled)
+        for (size_t k = 0; k < ds.wl_bc_irow.size(); k++)
+            T.touched[tile_of(ds.wl_bc_irow[k], ds.wl_bc_icol[k])] = 1;
+    const arma::Mat<double>& h = *ds.h;
+    for (unsigned int icol = 1; icol <= T.NCOLS; icol++)
+        for (unsigned int irow = 1; irow <= T.NROWS; irow++)
+            if (h(irow, icol) >= ds.hdry) T.w1[tile_of(irow, icol)] = 1;
+    T.w2 = T.w1;
+    T.list.resize(nt);
+    for (size_t k = 0; k < nt; k++) T.list[k] = static_cast<unsigned int>(k);
+    T.ready = true;
+}
+
+void tiles_begin_step(GlobVar& ds)
+{
+    if (!T.ready) tiles_prepare(ds);
+    const size_t nt = static_cast<size_t>(T.ntr) * T.ntc;
+    std::fill(T.wnew.begin(), T.wnew.end(), 0);
+    if (!T.enabled || T.all || T.steps < 2) {
+        std::fill(T.act.begin(), T.act.end(), 1);
+    } else {
+        std::fill(T.act.begin(), T.act.end(), 0);
+        for (unsigned int tc = 0; tc < T.ntc; tc++) {
+            for (unsigned int tr = 0; tr < T.ntr; tr++) {
+                const size_t k = tr + static_cast<size_t>(tc) * T.ntr;
+                if (!(T.w1[k] | T.w2[k] | T.touched[k])) continue;
+                const unsigned int ra = tr ? tr - 1 : 0, rb = std::min(tr + 1, T.ntr - 1);
+                const unsigned int ca = tc ? tc - 1 : 0, cb = std::min(tc + 1, T.ntc - 1);
+                for (unsigned int c = ca; c <= cb; c++)
+                    for (unsigned int r = ra; r <= rb; r++)
+                        T.act[r + static_cast<size_t>(c) * T.ntr] = 1;
+            }
+        }
+        // strip edges shared with another rank
+        if (mpi_domain.west >= 0)
+            for (unsigned int r = 0; r < T.ntr; r++) T.act[r] = 1;
+        if (mpi_domain.east >= 0)
+            for (unsigned int r = 0; r < T.ntr; r++) T.act[r + static_cast<size_t>(T.ntc - 1) * T.ntr] = 1;
+    }
+    T.list.clear();
+    for (size_t k = 0; k < nt; k++)
+        if (T.act[k]) T.list.push_back(static_cast<unsigned int>(k));
+    T.active_sum += static_cast<double>(T.list.size()) / static_cast<double>(nt);
+    T.steps++;
+}
+
+double tiles_mean_active_fraction()
+{
+    return T.steps ? T.active_sum / static_cast<double>(T.steps) : 1.0;
+}
+
+// ---------------------------------------------------------------------------
 // Courant condition (CPU). Local minimum time step and maximum depth; the
 // caller reduces them across ranks.
 // ---------------------------------------------------------------------------
 void courant_calc(GlobVar& ds, double& dtfl_local, double& hpall_local)
 {
+    if (!T.ready) tiles_prepare(ds);
     const fx::Grid g = make_grid(ds);
     const double cfl = ds.cfl;
     double* h0 = ds.h0->memptr();
     float* ldry_prev = ds.ldry_prev->memptr();
-    const unsigned int NCOLS = g.NCOLS, NROWS = g.NROWS;
     double dtmin = dtfl_local, hmax = hpall_local;
+    const long nl = static_cast<long>(T.list.size());
 
-    #pragma omp parallel for collapse(2) reduction(min:dtmin) reduction(max:hmax) schedule(static)
-    for (unsigned int icol = 1; icol <= NCOLS; icol++) {
-        for (unsigned int irow = 1; irow <= NROWS; irow++) {
+    #pragma omp parallel for reduction(min:dtmin) reduction(max:hmax) schedule(dynamic, 4)
+    for (long i = 0; i < nl; i++) {
+        for_tile(T.list[i], [&](unsigned int irow, unsigned int icol) {
             const double dt = fx::courant_cell(g, cfl, h0, ldry_prev, irow, icol, hmax);
             dtmin = std::fmin(dt, dtmin);
-        }
+        });
     }
     dtfl_local = dtmin;
     hpall_local = hmax;
@@ -85,33 +206,47 @@ void hydrodynamics_calc(GlobVar& ds)
 {
 //-----------------------------------------------------------------------
 // One time step of the shallow-water solver (Ritter / Roe, see
-// solver_core.h). Three sweeps over the cells of this rank:
+// solver_core.h). Three sweeps over the active tiles of this rank:
 //   1. depth + wet/dry flag            -> halo: state (both sides)
 //   2. face fluxes (wet / dry solver)  -> halo: north-face fluxes (from west)
 //   3. divergence + update + friction
 //-----------------------------------------------------------------------
+    if (!T.ready) tiles_prepare(ds);
     const fx::Grid g = make_grid(ds);
     const unsigned int NCOLS = g.NCOLS;
-    const unsigned int NROWS = g.NROWS;
+    const long nl = static_cast<long>(T.list.size());
+    const double hdry = g.hdry;
 
-    #pragma omp parallel for schedule(static) collapse(2)
-    for (unsigned int icol = 1; icol <= NCOLS; icol++)
-        for (unsigned int irow = 1; irow <= NROWS; irow++)
+    #pragma omp parallel for schedule(dynamic, 4)
+    for (long i = 0; i < nl; i++)
+        for_tile(T.list[i], [&](unsigned int irow, unsigned int icol) {
             fx::phase1_cell(g, irow, icol);
+        });
 
     mpi_domain.exchange({g.z, g.h, g.qx, g.qy, g.us}, {g.ldry},
                         g.MROWS, NCOLS, MPIDomain::BOTH);
 
-    #pragma omp parallel for schedule(static) collapse(2)
-    for (unsigned int icol = 1; icol <= NCOLS; icol++)
-        for (unsigned int irow = 1; irow <= NROWS; irow++)
+    #pragma omp parallel for schedule(dynamic, 4)
+    for (long i = 0; i < nl; i++)
+        for_tile(T.list[i], [&](unsigned int irow, unsigned int icol) {
             fx::flux_cell(g, irow, icol);
+        });
 
     mpi_domain.exchange({g.fn1, g.fn2, g.fn3}, {},
                         g.MROWS, NCOLS, MPIDomain::FROM_WEST);
 
-    #pragma omp parallel for schedule(static) collapse(2)
-    for (unsigned int icol = 1; icol <= NCOLS; icol++)
-        for (unsigned int irow = 1; irow <= NROWS; irow++)
+    #pragma omp parallel for schedule(dynamic, 4)
+    for (long i = 0; i < nl; i++) {
+        const unsigned int k = T.list[i];
+        unsigned char wet = 0;
+        for_tile(k, [&](unsigned int irow, unsigned int icol) {
             fx::update_cell(g, irow, icol);
+            if (g.h[fx::at(g, irow, icol)] >= hdry) wet = 1;
+        });
+        T.wnew[k] = wet;
+    }
+
+    // wet-tile history for the next step's active set
+    T.w2.swap(T.w1);
+    T.w1.swap(T.wnew);
 }

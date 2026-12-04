@@ -649,6 +649,91 @@ FX_HD double courant_cell(const Grid& g, double cfl, double* h0, float* ldry_pre
     return 9.e10;
 }
 
+// ===========================================================================
+// Forcing, one cell (GPU path; transcriptions of add_meteo, add_inflow,
+// apply_water_level_bc and apply_soil_infiltration without the ADE terms).
+// ===========================================================================
+FX_HD void meteo_cell(const Grid& g, double* h0, unsigned int irow, unsigned int icol,
+                      double meteoi, double nodata)
+{
+    const size_t p = at(g, irow, icol);
+    if (g.zb[p] != nodata) {
+        g.z[p] = g.z[p] + meteoi;
+        g.h[p] = fmax(g.z[p] - g.zb[p], 0.0);
+        if (g.h[p] <= g.hdry) g.ldry[p] = 0.0f;   // (sic) as in add_meteo
+        h0[p] = g.h[p];
+    }
+}
+
+FX_HD void inflow_cell(const Grid& g, double* h0, unsigned int irow, unsigned int icol,
+                       double inflowi)
+{
+    const size_t p = at(g, irow, icol);
+    if (g.z[p] <= g.zb[p]) g.z[p] = g.zb[p];
+    g.z[p] = g.z[p] + inflowi;
+    g.h[p] = fmax(g.z[p] - g.zb[p], 0.0);
+    g.ldry[p] = (g.h[p] <= g.hdry) ? 1.0f : 0.0f;
+    h0[p] = g.h[p];
+}
+
+// Water-level (stage) boundary cell: new depth and zero-gradient discharge
+// from the interior neighbour (read only). Returns the volume added [m3].
+FX_HD double wl_compute(const Grid& g, unsigned int ir, unsigned int ic,
+                        unsigned int jr, unsigned int jc, double level, bool zero_vel,
+                        double& h_new, double& qxn, double& qyn)
+{
+    const size_t p = at(g, ir, ic);
+    const size_t q = at(g, jr, jc);
+    const double zbp = g.zb[p];
+    const double h_old = fmax(0.0, g.z[p] - zbp);
+    h_new = fmax(0.0, level - zbp);
+    const double dv = (h_new - h_old) * g.arbase;
+    qxn = 0.0;
+    qyn = 0.0;
+    if (!zero_vel && h_new > g.hdry) {
+        const double h_in = fmax(0.0, g.z[q] - g.zb[q]);
+        if (h_in > g.hdry) {
+            qxn = g.qx[q] / h_in * h_new;
+            qyn = g.qy[q] / h_in * h_new;
+        }
+    }
+    return dv;
+}
+
+FX_HD void wl_store(const Grid& g, double* h0, unsigned int ir, unsigned int ic,
+                    double h_new, double qxn, double qyn)
+{
+    const size_t p = at(g, ir, ic);
+    g.z[p] = g.zb[p] + h_new;
+    g.h[p] = h_new;
+    h0[p] = h_new;
+    g.qx[p] = qxn;
+    g.qy[p] = qyn;
+    g.ldry[p] = (h_new > g.hdry) ? 0.0f : 1.0f;
+}
+
+FX_HD void soil_cell(const Grid& g, unsigned int irow, unsigned int icol, double dt,
+                     double* rate, const double* Ks_, const double* f0_,
+                     const double* k_, double* twet_soil)
+{
+    const size_t p = at(g, irow, icol);
+    if (g.neumann[p] == 1.0f) return;
+    const double Ks = Ks_[p];
+    if (Ks <= 0.0) return;
+    const double h_surface = fmax(g.z[p] - g.zb[p], 0.0);
+    if (h_surface <= 0.0) return;
+    const double f0 = f0_[p];
+    const double k_decay = k_[p];
+    const double t_wet = twet_soil[p];
+    const double f_rate = Ks + (f0 - Ks) * exp(-k_decay * t_wet);
+    const double infil = fmin(f_rate * dt, h_surface);
+    g.z[p] -= infil;
+    g.h[p] = fmax(g.z[p] - g.zb[p], 0.0);
+    g.ldry[p] = (g.h[p] <= g.hdry) ? 1.0f : 0.0f;
+    rate[p] = infil / dt;
+    twet_soil[p] += dt;
+}
+
 } // namespace fx
 
 #endif // FLUXOS_SOLVER_CORE_H_INCLUDED

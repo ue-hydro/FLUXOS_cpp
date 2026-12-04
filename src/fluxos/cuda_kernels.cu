@@ -14,489 +14,478 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-// Copyright 2019, Diogo Costa
-// CUDA GPU acceleration for FLUXOS - Kernel implementations
+// ---------------------------------------------------------------------------
+// Regular-mesh GPU kernels. Each kernel applies one solver_core.h function,
+// so the GPU computes the same physics as the CPU build.
+//
+// Work is organised in tiles of TR x TC cells (32 rows x 8 columns): one
+// CUDA block per tile, threadIdx.x along the rows (contiguous in memory, so
+// a warp reads 32 consecutive doubles). Inactive (dry) tiles return at
+// once; see the dry-tile skipping notes in hydrodynamics_calc.cpp.
+// ---------------------------------------------------------------------------
 
 #ifdef USE_CUDA
 
 #include <cuda_runtime.h>
 #include <cstdio>
-#include <cfloat>
-#include "cuda_memory.h"
+#include <cstdlib>
+
 #include "cuda_kernels.h"
-#include "cuda_solver_wet.cuh"
-#include "cuda_solver_dry.cuh"
+#include "solver_core.h"
 
 #define CUDA_CHECK(call)                                                       \
     do {                                                                        \
-        cudaError_t err = call;                                                 \
-        if (err != cudaSuccess) {                                               \
-            fprintf(stderr, "CUDA error at %s:%d: %s\n", __FILE__, __LINE__,   \
-                    cudaGetErrorString(err));                                    \
+        cudaError_t err_ = (call);                                              \
+        if (err_ != cudaSuccess) {                                              \
+            fprintf(stderr, "CUDA error at %s:%d: %s\n", __FILE__, __LINE__,    \
+                    cudaGetErrorString(err_));                                  \
             exit(EXIT_FAILURE);                                                 \
         }                                                                       \
     } while (0)
+#define CUDA_LAUNCH_CHECK() CUDA_CHECK(cudaGetLastError())
 
-// Column-major index
-#define IDX(r, c, MROWS) ((r) + (c) * (MROWS))
+namespace {
 
-// Block dimensions for all 2D kernels
-static constexpr int BLOCK_X = 16;
-static constexpr int BLOCK_Y = 16;
-static constexpr int BLOCK_SIZE = BLOCK_X * BLOCK_Y;
+constexpr int TILE_THREADS = 256;      // TR * TC
+constexpr int RED_THREADS = 1024;
 
-// ============================================================================
-// Helper: ceil division
-// ============================================================================
-static inline unsigned int ceil_div(unsigned int a, unsigned int b) {
-    return (a + b - 1) / b;
+// statistics for cuda_tiles_mean_active_fraction()
+const CudaGridData* g_last = nullptr;
+
+fx::Grid view(const CudaGridData& c)
+{
+    fx::Grid g;
+    g.MROWS = c.MROWS;
+    g.NROWS = c.NROWS;
+    g.NCOLS = c.NCOLS;
+    g.icol_edge_w = c.icol_edge_w;
+    g.icol_edge_e = c.icol_edge_e;
+    g.hdry = c.hdry; g.gacc = c.gacc; g.nuem = c.nuem; g.cvdef = c.cvdef;
+    g.dtfl = c.dtfl; g.dxy = c.dxy; g.arbase = c.arbase; g.manning_n = c.manning_n;
+    g.zb = c.d_zb; g.ks = c.d_ks; g.neumann = c.d_neumann; g.wl_mask = c.d_wl_mask;
+    g.z = c.d_z; g.h = c.d_h; g.qx = c.d_qx; g.qy = c.d_qy; g.us = c.d_us;
+    g.twet = c.d_twet; g.ldry = c.d_ldry;
+    g.fe1 = c.d_fe1; g.fe2 = c.d_fe2; g.fe3 = c.d_fe3;
+    g.fn1 = c.d_fn1; g.fn2 = c.d_fn2; g.fn3 = c.d_fn3;
+    return g;
 }
 
-// ============================================================================
-// KERNEL: Courant condition (CFL timestep calculation)
-// ============================================================================
-__global__ void kernel_courant(
-    const double* __restrict__ d_h,
-    double* __restrict__ d_h0,
-    const float* __restrict__ d_ldry,
-    float* __restrict__ d_ldry_prev,
-    const double* __restrict__ d_qx,
-    const double* __restrict__ d_qy,
-    double* __restrict__ d_block_min,
-    double* __restrict__ d_block_max,
-    unsigned int MROWS, unsigned int NROWS, unsigned int NCOLS,
-    double hdry, double gacc, double cfl, unsigned int dxy)
+struct TileGeo {
+    unsigned int TR, TC, ntr, NROWS, NCOLS;
+};
+
+TileGeo geo(const CudaGridData& c) { return TileGeo{c.TR, c.TC, c.ntr, c.NROWS, c.NCOLS}; }
+
+__device__ __forceinline__ bool tile_cell(const TileGeo& t, unsigned int k,
+                                          unsigned int& irow, unsigned int& icol)
 {
-    unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
-    unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
-    unsigned int tid = threadIdx.x + threadIdx.y * blockDim.x;
+    const unsigned int tr = k % t.ntr, tc = k / t.ntr;
+    irow = 1 + tr * t.TR + threadIdx.x;
+    icol = 1 + tc * t.TC + threadIdx.y;
+    return irow <= t.NROWS && icol <= t.NCOLS;
+}
 
-    __shared__ double s_min[BLOCK_SIZE];
-    __shared__ double s_max[BLOCK_SIZE];
+__device__ __forceinline__ unsigned int tid2() { return threadIdx.x + threadIdx.y * blockDim.x; }
 
-    double local_dtfl = 9.0e10;
-    double local_hpall = 0.0;
-
-    if (irow <= NROWS && icol <= NCOLS) {
-        unsigned int idx = IDX(irow, icol, MROWS);
-        double hp = d_h[idx];
-
-        // Save for ADE solver
-        d_h0[idx] = hp;
-        d_ldry_prev[idx] = d_ldry[idx];
-
-        if (hp > hdry) {
-            hp = fmax(hp, hdry);
-            local_hpall = d_h[idx];
-            double c0 = sqrt(gacc * d_h[idx]);
-            double u0 = fmax(0.000001, fabs(d_qx[idx] / hp));
-            double v0 = fmax(0.000001, fabs(d_qy[idx] / hp));
-            double dt_u = cfl * dxy / (u0 + c0);
-            double dt_v = cfl * dxy / (v0 + c0);
-            local_dtfl = fmin(dt_u, dt_v);
-        }
+// ------------------------------------------------------------------- tiles
+__global__ void k_tiles_begin(unsigned char* act, const unsigned char* w1,
+                              const unsigned char* w2, const unsigned char* touched,
+                              unsigned int ntr, unsigned int ntc, int all,
+                              int west_nbr, int east_nbr,
+                              unsigned long long* active_count)
+{
+    const size_t k = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
+    const size_t nt = (size_t)ntr * ntc;
+    if (k >= nt) return;
+    const unsigned int tr = k % ntr, tc = k / ntr;
+    unsigned char a = all ? 1 : 0;
+    if (!a) {
+        const unsigned int ra = tr ? tr - 1 : 0, rb = min(tr + 1, ntr - 1);
+        const unsigned int ca = tc ? tc - 1 : 0, cb = min(tc + 1, ntc - 1);
+        for (unsigned int c = ca; c <= cb && !a; c++)
+            for (unsigned int r = ra; r <= rb; r++) {
+                const size_t j = r + (size_t)c * ntr;
+                if (w1[j] | w2[j] | touched[j]) { a = 1; break; }
+            }
+        if ((tc == 0 && west_nbr) || (tc == ntc - 1 && east_nbr)) a = 1;
     }
+    act[k] = a;
+    if (a) atomicAdd(active_count, 1ULL);
+}
 
-    s_min[tid] = local_dtfl;
-    s_max[tid] = local_hpall;
+// ----------------------------------------------------------------- courant
+__global__ void k_courant(fx::Grid g, TileGeo t, const unsigned char* act,
+                          double cfl, double* h0, float* ldry_prev,
+                          double* blk_min, double* blk_max)
+{
+    const unsigned int k = blockIdx.x;
+    if (!act[k]) {
+        if (tid2() == 0) { blk_min[k] = 9.e10; blk_max[k] = 0.0; }
+        return;
+    }
+    __shared__ double smin[TILE_THREADS];
+    __shared__ double smax[TILE_THREADS];
+    double dt = 9.e10, hm = 0.0;
+    unsigned int irow, icol;
+    if (tile_cell(t, k, irow, icol))
+        dt = fx::courant_cell(g, cfl, h0, ldry_prev, irow, icol, hm);
+    const unsigned int tid = tid2();
+    smin[tid] = dt;
+    smax[tid] = hm;
     __syncthreads();
-
-    // Block-level reduction
-    for (int stride = BLOCK_SIZE / 2; stride > 0; stride >>= 1) {
-        if (tid < stride) {
-            s_min[tid] = fmin(s_min[tid], s_min[tid + stride]);
-            s_max[tid] = fmax(s_max[tid], s_max[tid + stride]);
+    for (unsigned int s = TILE_THREADS / 2; s > 0; s >>= 1) {
+        if (tid < s) {
+            smin[tid] = fmin(smin[tid], smin[tid + s]);
+            smax[tid] = fmax(smax[tid], smax[tid + s]);
         }
         __syncthreads();
     }
-
-    if (tid == 0) {
-        unsigned int bid = blockIdx.x + blockIdx.y * gridDim.x;
-        d_block_min[bid] = s_min[0];
-        d_block_max[bid] = s_max[0];
-    }
+    if (tid == 0) { blk_min[k] = smin[0]; blk_max[k] = smax[0]; }
 }
 
-// Second-stage reduction kernel
-__global__ void kernel_reduce_final(
-    const double* __restrict__ d_block_min,
-    const double* __restrict__ d_block_max,
-    double* __restrict__ d_result, // [0] = min, [1] = max
-    unsigned int num_blocks)
+__global__ void k_reduce(const double* bmin, const double* bmax, size_t n, double* out)
 {
-    extern __shared__ double s_data[];
-    double* s_min = s_data;
-    double* s_max = s_data + blockDim.x;
-
-    unsigned int tid = threadIdx.x;
-    double local_min = 9.0e10;
-    double local_max = 0.0;
-
-    // Grid-stride loop over all blocks
-    for (unsigned int i = tid; i < num_blocks; i += blockDim.x) {
-        local_min = fmin(local_min, d_block_min[i]);
-        local_max = fmax(local_max, d_block_max[i]);
+    __shared__ double smin[RED_THREADS];
+    __shared__ double smax[RED_THREADS];
+    double a = 9.e10, b = 0.0;
+    for (size_t i = threadIdx.x; i < n; i += blockDim.x) {
+        a = fmin(a, bmin[i]);
+        b = fmax(b, bmax[i]);
     }
-
-    s_min[tid] = local_min;
-    s_max[tid] = local_max;
+    smin[threadIdx.x] = a;
+    smax[threadIdx.x] = b;
     __syncthreads();
-
-    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (tid < stride) {
-            s_min[tid] = fmin(s_min[tid], s_min[tid + stride]);
-            s_max[tid] = fmax(s_max[tid], s_max[tid + stride]);
+    for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (threadIdx.x < s) {
+            smin[threadIdx.x] = fmin(smin[threadIdx.x], smin[threadIdx.x + s]);
+            smax[threadIdx.x] = fmax(smax[threadIdx.x], smax[threadIdx.x + s]);
         }
         __syncthreads();
     }
+    if (threadIdx.x == 0) { out[0] = smin[0]; out[1] = smax[0]; }
+}
 
-    if (tid == 0) {
-        d_result[0] = s_min[0];
-        d_result[1] = s_max[0];
+// ------------------------------------------------------------- hydro sweeps
+__global__ void k_phase1(fx::Grid g, TileGeo t, const unsigned char* act)
+{
+    const unsigned int k = blockIdx.x;
+    if (!act[k]) return;
+    unsigned int irow, icol;
+    if (tile_cell(t, k, irow, icol)) fx::phase1_cell(g, irow, icol);
+}
+
+__global__ void __launch_bounds__(TILE_THREADS)
+k_flux(fx::Grid g, TileGeo t, const unsigned char* act)
+{
+    const unsigned int k = blockIdx.x;
+    if (!act[k]) return;
+    unsigned int irow, icol;
+    if (tile_cell(t, k, irow, icol)) fx::flux_cell(g, irow, icol);
+}
+
+__global__ void k_update(fx::Grid g, TileGeo t, const unsigned char* act, unsigned char* wnew)
+{
+    const unsigned int k = blockIdx.x;
+    if (!act[k]) {
+        if (tid2() == 0) wnew[k] = 0;
+        return;
+    }
+    unsigned int irow, icol;
+    int wet = 0;
+    if (tile_cell(t, k, irow, icol)) {
+        fx::update_cell(g, irow, icol);
+        wet = g.h[fx::at(g, irow, icol)] >= g.hdry;
+    }
+    const int any = __syncthreads_or(wet);
+    if (tid2() == 0) wnew[k] = any ? 1 : 0;
+}
+
+// ------------------------------------------------------------------ forcing
+__global__ void k_meteo(fx::Grid g, double* h0, double meteoi, double nodata)
+{
+    const unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
+    const unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
+    if (irow > g.NROWS || icol > g.NCOLS) return;
+    fx::meteo_cell(g, h0, irow, icol, meteoi, nodata);
+}
+
+__global__ void k_inflow(fx::Grid g, double* h0, unsigned int irow, unsigned int icol, double inflowi)
+{
+    fx::inflow_cell(g, h0, irow, icol, inflowi);
+}
+
+// Water-level boundary, parallel: compute from the old state, then store
+__global__ void k_wl_compute(fx::Grid g, unsigned int n, const unsigned int* ir,
+                             const unsigned int* ic, const unsigned int* jr,
+                             const unsigned int* jc, double level, int zero_vel, double* tmp)
+{
+    const unsigned int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n) return;
+    double hn, qxn, qyn;
+    tmp[k] = fx::wl_compute(g, ir[k], ic[k], jr[k], jc[k], level, zero_vel != 0, hn, qxn, qyn);
+    tmp[n + k] = hn;
+    tmp[2 * n + k] = qxn;
+    tmp[3 * n + k] = qyn;
+}
+
+__global__ void k_wl_store(fx::Grid g, double* h0, unsigned int n, const unsigned int* ir,
+                           const unsigned int* ic, const double* tmp)
+{
+    const unsigned int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n) return;
+    fx::wl_store(g, h0, ir[k], ic[k], tmp[n + k], tmp[2 * n + k], tmp[3 * n + k]);
+}
+
+// Sequential version (used when a boundary cell's interior neighbour is an
+// earlier boundary cell: the CPU loop then reads its updated value)
+__global__ void k_wl_sequential(fx::Grid g, double* h0, unsigned int n, const unsigned int* ir,
+                                const unsigned int* ic, const unsigned int* jr,
+                                const unsigned int* jc, double level, int zero_vel, double* tmp)
+{
+    for (unsigned int k = 0; k < n; k++) {
+        double hn, qxn, qyn;
+        tmp[k] = fx::wl_compute(g, ir[k], ic[k], jr[k], jc[k], level, zero_vel != 0, hn, qxn, qyn);
+        fx::wl_store(g, h0, ir[k], ic[k], hn, qxn, qyn);
     }
 }
 
-void cuda_courant_condition(CudaMemoryManager& cmem,
-                            double& dtfl_out,
-                            double& hpall_out)
+// Volume bookkeeping in the CPU order (bit-identical sums)
+__global__ void k_wl_sum(unsigned int n, const double* dv, double* vol)
 {
-    CudaGridData& g = cmem.grid;
-    dim3 block(BLOCK_X, BLOCK_Y);
-    dim3 grid(ceil_div(g.NROWS, BLOCK_X), ceil_div(g.NCOLS, BLOCK_Y));
-    unsigned int num_blocks = grid.x * grid.y;
-
-    // Phase 1: per-block reduction
-    kernel_courant<<<grid, block>>>(
-        g.d_h, g.d_h0, g.d_ldry, g.d_ldry_prev,
-        g.d_qx, g.d_qy,
-        g.d_block_reduce, g.d_block_reduce + num_blocks,
-        g.MROWS, g.NROWS, g.NCOLS,
-        g.hdry, g.gacc, g.cfl, g.dxy);
-
-    // Phase 2: final reduction (single block, 256 threads)
-    unsigned int reduce_threads = 256;
-    if (reduce_threads > num_blocks) reduce_threads = num_blocks;
-    // Round up to power of 2
-    unsigned int p = 1;
-    while (p < reduce_threads) p <<= 1;
-    reduce_threads = p;
-    if (reduce_threads < 1) reduce_threads = 1;
-
-    // Use preallocated d_reduce_result buffer (avoids malloc/free every timestep)
-    kernel_reduce_final<<<1, reduce_threads, 2 * reduce_threads * sizeof(double)>>>(
-        g.d_block_reduce, g.d_block_reduce + num_blocks,
-        g.d_reduce_result, num_blocks);
-
-    double result[2];
-    CUDA_CHECK(cudaMemcpy(result, g.d_reduce_result, 2 * sizeof(double), cudaMemcpyDeviceToHost));
-
-    dtfl_out = result[0];
-    hpall_out = result[1];
+    double vin = 0.0, vout = 0.0;
+    for (unsigned int k = 0; k < n; k++) {
+        const double d = dv[k];
+        if (d > 0.0) vin += d; else vout -= d;
+    }
+    vol[0] += vin;
+    vol[1] += vout;
+    vol[2] += vin - vout;
 }
 
-// ============================================================================
-// KERNEL: Hydrodynamics Phase 1 - Wet/Dry check
-// ============================================================================
-__global__ void kernel_hydro_phase1(
-    const double* __restrict__ d_z,
-    const double* __restrict__ d_zb,
-    double* __restrict__ d_h,
-    double* __restrict__ d_qx,
-    double* __restrict__ d_qy,
-    double* __restrict__ d_us,
-    float* __restrict__ d_ldry,
-    double* __restrict__ d_twetimetracer,
-    unsigned int MROWS, unsigned int NROWS, unsigned int NCOLS,
-    double hdry, double dtfl)
+__global__ void k_soil(fx::Grid g, double dt, double* rate, const double* Ks,
+                       const double* f0, const double* kd, double* twet_soil)
 {
-    unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
-    unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
+    const unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
+    const unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
+    if (irow > g.NROWS || icol > g.NCOLS) return;
+    fx::soil_cell(g, irow, icol, dt, rate, Ks, f0, kd, twet_soil);
+}
 
-    if (irow > NROWS || icol > NCOLS) return;
+// --------------------------------------------------------------------- halo
+struct HaloFields {
+    double* d[8];
+    float* f[8];
+    int nd, nf;
+};
 
-    unsigned int idx = IDX(irow, icol, MROWS);
-    double hp = fmax(0.0, d_z[idx] - d_zb[idx]);
-    d_h[idx] = hp;
-
-    if (hp <= hdry) {
-        d_qx[idx] = 0.0;
-        d_qy[idx] = 0.0;
-        d_us[idx] = 0.0;
-        d_ldry[idx] = 1.0f;
+__global__ void k_halo_pack(HaloFields hf, size_t MROWS, unsigned int ncols,
+                            double* send, size_t cap, int both)
+{
+    const size_t r = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
+    const int fi = blockIdx.y;
+    if (r >= MROWS) return;
+    const size_t cw = MROWS;                     // first interior column
+    const size_t ce = (size_t)ncols * MROWS;     // last interior column
+    const size_t o = (size_t)fi * MROWS + r;
+    if (fi < hf.nd) {
+        const double* p = hf.d[fi];
+        if (both) send[o] = p[cw + r];
+        send[cap + o] = p[ce + r];
     } else {
-        d_ldry[idx] = 0.0f;
-        d_twetimetracer[idx] += dtfl / 3600.0;
+        const float* p = hf.f[fi - hf.nd];
+        if (both) send[o] = p[cw + r];
+        send[cap + o] = p[ce + r];
     }
 }
 
-// ============================================================================
-// KERNEL: Hydrodynamics Phase 2 - Flux computation (calls solver_wet/dry)
-// ============================================================================
-__global__ void kernel_hydro_phase2(
-    const double* __restrict__ d_zb,
-    const double* __restrict__ d_z,
-    double* __restrict__ d_qx,
-    double* __restrict__ d_qy,
-    const double* __restrict__ d_h,
-    const float* __restrict__ d_ldry,
-    const double* __restrict__ d_us,
-    const double* __restrict__ d_ks,
-    const float* __restrict__ d_innerNeumannBCWeir,
-    double* __restrict__ d_dh,
-    double* __restrict__ d_dqx,
-    double* __restrict__ d_dqy,
-    double* __restrict__ d_qxf,
-    double* __restrict__ d_qyf,
-    double* __restrict__ d_fe_1,
-    double* __restrict__ d_fe_2,
-    double* __restrict__ d_fe_3,
-    double* __restrict__ d_fn_1,
-    double* __restrict__ d_fn_2,
-    double* __restrict__ d_fn_3,
-    unsigned int MROWS, unsigned int NROWS, unsigned int NCOLS,
-    double hdry, double gacc, double nuem, double cvdef,
-    double dtfl, unsigned int dxy, double arbase)
+__global__ void k_halo_unpack(HaloFields hf, size_t MROWS, unsigned int ncols,
+                              const double* recv, size_t cap, int west, int east)
 {
-    unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
-    unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
-
-    if (irow > NROWS || icol > NCOLS) return;
-
-    unsigned int idx = IDX(irow, icol, MROWS);
-    float cell_neumann = d_innerNeumannBCWeir[idx];
-
-    if (d_ldry[idx] == 1.0f && cell_neumann == 0.0f) {
-        solver_dry_device(
-            d_zb, d_z, d_qx, d_qy, d_h, d_ldry,
-            d_dh, d_dqx, d_dqy, d_qxf, d_qyf,
-            d_fe_1, d_fe_2, d_fe_3,
-            d_fn_1, d_fn_2, d_fn_3,
-            irow, icol, MROWS, NROWS, NCOLS,
-            gacc, hdry, dtfl, dxy);
-    } else if (cell_neumann == 0.0f) {
-        solver_wet_device(
-            d_zb, d_z, d_qx, d_qy, d_h, d_ldry, d_us, d_ks,
-            d_fe_1, d_fe_2, d_fe_3,
-            d_fn_1, d_fn_2, d_fn_3,
-            irow, icol, MROWS, NROWS, NCOLS,
-            hdry, gacc, nuem, cvdef, dtfl, dxy, arbase);
-    }
-}
-
-// ============================================================================
-// KERNEL: Hydrodynamics Phase 3 - Flux derivatives
-// ============================================================================
-__global__ void kernel_hydro_phase3(
-    const double* __restrict__ d_fe_1,
-    const double* __restrict__ d_fe_2,
-    const double* __restrict__ d_fe_3,
-    const double* __restrict__ d_fn_1,
-    const double* __restrict__ d_fn_2,
-    const double* __restrict__ d_fn_3,
-    const float* __restrict__ d_innerNeumannBCWeir,
-    double* __restrict__ d_dh,
-    double* __restrict__ d_dqx,
-    double* __restrict__ d_dqy,
-    double* __restrict__ d_qxf,
-    double* __restrict__ d_qyf,
-    unsigned int MROWS, unsigned int NROWS, unsigned int NCOLS,
-    double dtfl, double inv_dxy)
-{
-    unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
-    unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
-
-    if (irow > NROWS || icol > NCOLS) return;
-
-    unsigned int idx = IDX(irow, icol, MROWS);
-    float cell_neumann = d_innerNeumannBCWeir[idx];
-
-    if (cell_neumann == 0.0f) {
-        double fe1_w = d_fe_1[IDX(irow - 1, icol, MROWS)];
-        double fe1_p = d_fe_1[idx];
-        double fn1_s = d_fn_1[IDX(irow, icol - 1, MROWS)];
-        double fn1_p = d_fn_1[idx];
-
-        d_dh[idx] = ((fe1_w - fe1_p) * inv_dxy + (fn1_s - fn1_p) * inv_dxy) * dtfl;
-
-        double fe2_w = d_fe_2[IDX(irow - 1, icol, MROWS)];
-        double fe2_p = d_fe_2[idx];
-        double fn2_s = d_fn_2[IDX(irow, icol - 1, MROWS)];
-        double fn2_p = d_fn_2[idx];
-
-        d_dqx[idx] = ((fe2_w - fe2_p) * inv_dxy + (fn2_s - fn2_p) * inv_dxy) * dtfl;
-
-        double fe3_w = d_fe_3[IDX(irow - 1, icol, MROWS)];
-        double fe3_p = d_fe_3[idx];
-        double fn3_s = d_fn_3[IDX(irow, icol - 1, MROWS)];
-        double fn3_p = d_fn_3[idx];
-
-        d_dqy[idx] = ((fe3_w - fe3_p) * inv_dxy + (fn3_s - fn3_p) * inv_dxy) * dtfl;
-
-        d_qxf[idx] = fe1_p * dtfl;
-        d_qyf[idx] = fn1_p * dtfl;
+    const size_t r = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
+    const int fi = blockIdx.y;
+    if (r >= MROWS) return;
+    const size_t gw = 0;                              // west ghost column
+    const size_t ge = (size_t)(ncols + 1) * MROWS;    // east ghost column
+    const size_t o = (size_t)fi * MROWS + r;
+    if (fi < hf.nd) {
+        double* p = hf.d[fi];
+        if (west) p[gw + r] = recv[o];
+        if (east) p[ge + r] = recv[cap + o];
     } else {
-        d_dh[idx] = 0.0;
-        d_dqx[idx] = 0.0;
-        d_dqy[idx] = 0.0;
-        d_qxf[idx] = 0.0;
-        d_qyf[idx] = 0.0;
+        float* p = hf.f[fi - hf.nd];
+        if (west) p[gw + r] = static_cast<float>(recv[o]);
+        if (east) p[ge + r] = static_cast<float>(recv[cap + o]);
     }
 }
 
-// ============================================================================
-// KERNEL: Hydrodynamics Phase 4 - State update + smoothing
-// ============================================================================
-__global__ void kernel_hydro_phase4(
-    double* __restrict__ d_z,
-    const double* __restrict__ d_zb,
-    double* __restrict__ d_h,
-    double* __restrict__ d_qx,
-    double* __restrict__ d_qy,
-    double* __restrict__ d_us,
-    float* __restrict__ d_ldry,
-    const double* __restrict__ d_dh,
-    const double* __restrict__ d_dqx,
-    const double* __restrict__ d_dqy,
-    const double* __restrict__ d_qxf,
-    const double* __restrict__ d_qyf,
-    const float* __restrict__ d_innerNeumannBCWeir,
-    unsigned int MROWS, unsigned int NROWS, unsigned int NCOLS,
-    double hdry)
+// ------------------------------------------------------------ steady state
+__global__ void k_max_dh(fx::Grid g, TileGeo t, const double* h0, double* blk_max)
 {
-    unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
-    unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
+    __shared__ double smax[TILE_THREADS];
+    const unsigned int k = blockIdx.x;
+    unsigned int irow, icol;
+    double m = 0.0;
+    if (tile_cell(t, k, irow, icol)) {
+        const size_t p = fx::at(g, irow, icol);
+        m = fabs(g.h[p] - h0[p]);
+    }
+    const unsigned int tid = tid2();
+    smax[tid] = m;
+    __syncthreads();
+    for (unsigned int s = TILE_THREADS / 2; s > 0; s >>= 1) {
+        if (tid < s) smax[tid] = fmax(smax[tid], smax[tid + s]);
+        __syncthreads();
+    }
+    if (tid == 0) blk_max[k] = smax[0];
+}
 
-    if (irow > NROWS || icol > NCOLS) return;
+dim3 tile_block(const CudaGridData& c) { return dim3(c.TR, c.TC); }
+dim3 cell_grid2d(const CudaGridData& c, dim3 b) {
+    return dim3((c.NROWS + b.x - 1) / b.x, (c.NCOLS + b.y - 1) / b.y);
+}
 
-    unsigned int idx = IDX(irow, icol, MROWS);
+} // namespace
 
-    d_z[idx] = d_z[idx] + d_dh[idx];
-    double hp = fmax(0.0, d_z[idx] - d_zb[idx]);
-    d_h[idx] = hp;
-    float cell_neumann = d_innerNeumannBCWeir[idx];
+// =========================================================================
+// Launchers
+// =========================================================================
+void gpu_k_tiles_begin(CudaGridData& c, bool all, bool west_nbr, bool east_nbr)
+{
+    g_last = &c;
+    const unsigned int threads = 256;
+    const unsigned int blocks = static_cast<unsigned int>((c.ntiles + threads - 1) / threads);
+    k_tiles_begin<<<blocks, threads>>>(c.d_act, c.d_w1, c.d_w2, c.d_touched,
+                                       c.ntr, c.ntc, all ? 1 : 0,
+                                       west_nbr ? 1 : 0, east_nbr ? 1 : 0, c.d_active_count);
+    CUDA_LAUNCH_CHECK();
+    c.tile_steps++;
+}
 
-    if (hp < hdry || cell_neumann == 1.0f) {
-        d_qx[idx] = 0.0;
-        d_qy[idx] = 0.0;
-        d_us[idx] = 0.0;
-        d_ldry[idx] = 1.0f;
+void gpu_k_courant(CudaGridData& c, double& dt_min, double& h_max)
+{
+    const fx::Grid g = view(c);
+    k_courant<<<static_cast<unsigned int>(c.ntiles), tile_block(c)>>>(
+        g, geo(c), c.d_act, c.cfl, c.d_h0, c.d_ldry_prev, c.d_blk_min, c.d_blk_max);
+    CUDA_LAUNCH_CHECK();
+    k_reduce<<<1, RED_THREADS>>>(c.d_blk_min, c.d_blk_max, c.ntiles, c.d_red);
+    CUDA_LAUNCH_CHECK();
+    double r[2];
+    CUDA_CHECK(cudaMemcpy(r, c.d_red, sizeof(r), cudaMemcpyDeviceToHost));
+    dt_min = r[0];
+    h_max = r[1];
+}
+
+void gpu_k_meteo(CudaGridData& c, double meteoi)
+{
+    const dim3 b(32, 8);
+    k_meteo<<<cell_grid2d(c, b), b>>>(view(c), c.d_h0, meteoi, c.NODATA);
+    CUDA_LAUNCH_CHECK();
+}
+
+void gpu_k_inflow(CudaGridData& c, unsigned int irow, unsigned int icol, double inflowi)
+{
+    k_inflow<<<1, 1>>>(view(c), c.d_h0, irow, icol, inflowi);
+    CUDA_LAUNCH_CHECK();
+}
+
+void gpu_k_water_level(CudaGridData& c, double level, bool zero_vel, bool sequential)
+{
+    if (c.nwl == 0) return;
+    const fx::Grid g = view(c);
+    if (sequential) {
+        k_wl_sequential<<<1, 1>>>(g, c.d_h0, c.nwl, c.d_wl_ir, c.d_wl_ic, c.d_wl_irin,
+                                  c.d_wl_icin, level, zero_vel ? 1 : 0, c.d_wl_dv);
+        CUDA_LAUNCH_CHECK();
     } else {
-        // Update momentum
-        d_qx[idx] = d_qx[idx] + d_dqx[idx];
-        d_qy[idx] = d_qy[idx] + d_dqy[idx];
-
-        // Smoothing with neighboring fluxes
-        double qxf_w = d_qxf[IDX(irow - 1, icol, MROWS)];
-        double qxf_p = d_qxf[idx];
-        d_qx[idx] = 0.1 * qxf_w + 0.8 * d_qx[idx] + 0.1 * qxf_p;
-
-        double qyf_s = d_qyf[IDX(irow, icol - 1, MROWS)];
-        double qyf_p = d_qyf[idx];
-        d_qy[idx] = 0.1 * qyf_s + 0.8 * d_qy[idx] + 0.1 * qyf_p;
-
-        d_ldry[idx] = 0.0f;
+        const unsigned int b = 128, nb = (c.nwl + b - 1) / b;
+        k_wl_compute<<<nb, b>>>(g, c.nwl, c.d_wl_ir, c.d_wl_ic, c.d_wl_irin, c.d_wl_icin,
+                                level, zero_vel ? 1 : 0, c.d_wl_dv);
+        CUDA_LAUNCH_CHECK();
+        k_wl_store<<<nb, b>>>(g, c.d_h0, c.nwl, c.d_wl_ir, c.d_wl_ic, c.d_wl_dv);
+        CUDA_LAUNCH_CHECK();
     }
+    k_wl_sum<<<1, 1>>>(c.nwl, c.d_wl_dv, c.d_wl_vol);
+    CUDA_LAUNCH_CHECK();
 }
 
-// ============================================================================
-// HOST: Launch hydrodynamics (4 phases)
-// ============================================================================
-void cuda_hydrodynamics_calc(CudaMemoryManager& cmem) {
-    CudaGridData& g = cmem.grid;
-    dim3 block(BLOCK_X, BLOCK_Y);
-    dim3 grid_dim(ceil_div(g.NROWS, BLOCK_X), ceil_div(g.NCOLS, BLOCK_Y));
-
-    double inv_dxy = 1.0 / (double)g.dxy;
-
-    // Phase 1: Wet/dry check
-    kernel_hydro_phase1<<<grid_dim, block>>>(
-        g.d_z, g.d_zb, g.d_h, g.d_qx, g.d_qy, g.d_us,
-        g.d_ldry, g.d_twetimetracer,
-        g.MROWS, g.NROWS, g.NCOLS, g.hdry, g.dtfl);
-
-    // Phase 2: Flux computation
-    kernel_hydro_phase2<<<grid_dim, block>>>(
-        g.d_zb, g.d_z, g.d_qx, g.d_qy, g.d_h, g.d_ldry,
-        g.d_us, g.d_ks, g.d_innerNeumannBCWeir,
-        g.d_dh, g.d_dqx, g.d_dqy, g.d_qxf, g.d_qyf,
-        g.d_fe_1, g.d_fe_2, g.d_fe_3,
-        g.d_fn_1, g.d_fn_2, g.d_fn_3,
-        g.MROWS, g.NROWS, g.NCOLS,
-        g.hdry, g.gacc, g.nuem, g.cvdef, g.dtfl, g.dxy, g.arbase);
-
-    // Phase 3: Flux derivatives
-    kernel_hydro_phase3<<<grid_dim, block>>>(
-        g.d_fe_1, g.d_fe_2, g.d_fe_3,
-        g.d_fn_1, g.d_fn_2, g.d_fn_3,
-        g.d_innerNeumannBCWeir,
-        g.d_dh, g.d_dqx, g.d_dqy, g.d_qxf, g.d_qyf,
-        g.MROWS, g.NROWS, g.NCOLS, g.dtfl, inv_dxy);
-
-    // Phase 4: State update + smoothing
-    kernel_hydro_phase4<<<grid_dim, block>>>(
-        g.d_z, g.d_zb, g.d_h, g.d_qx, g.d_qy, g.d_us, g.d_ldry,
-        g.d_dh, g.d_dqx, g.d_dqy, g.d_qxf, g.d_qyf,
-        g.d_innerNeumannBCWeir,
-        g.MROWS, g.NROWS, g.NCOLS, g.hdry);
-
-    // Ensure all kernels complete before returning
-    CUDA_CHECK(cudaDeviceSynchronize());
-}
-
-// ============================================================================
-// KERNEL: ADE concentration adjustment (parallelizable part)
-// ============================================================================
-__global__ void kernel_ade_adjust(
-    double* __restrict__ d_conc_SW,
-    const double* __restrict__ d_h,
-    const double* __restrict__ d_h0,
-    const float* __restrict__ d_ldry,
-    const float* __restrict__ d_ldry_prev,
-    unsigned int MROWS, unsigned int NROWS, unsigned int NCOLS)
+void gpu_k_soil(CudaGridData& c)
 {
-    unsigned int irow = blockIdx.x * blockDim.x + threadIdx.x + 1;
-    unsigned int icol = blockIdx.y * blockDim.y + threadIdx.y + 1;
-
-    if (irow > NROWS || icol > NCOLS) return;
-
-    unsigned int idx = IDX(irow, icol, MROWS);
-
-    // Compute bounds from neighbors
-    double c_w = d_conc_SW[IDX(irow - 1, icol, MROWS)];
-    double c_e = d_conc_SW[IDX(irow + 1, icol, MROWS)];
-    double c_s = d_conc_SW[IDX(irow, icol - 1, MROWS)];
-    double c_n = d_conc_SW[IDX(irow, icol + 1, MROWS)];
-
-    double cmax = fmax(c_w, fmax(c_e, fmax(c_s, c_n)));
-    double cmin = fmin(c_w, fmin(c_e, fmin(c_s, c_n)));
-
-    double hnew = d_h[idx];
-
-    if (d_ldry[idx] == 0 && d_ldry_prev[idx] == 0) {
-        double adjusted = d_conc_SW[idx] * d_h0[idx] / hnew;
-        // Clamp to neighbor bounds
-        adjusted = fmin(cmax, fmax(cmin, adjusted));
-        d_conc_SW[idx] = adjusted;
-    } else if (d_ldry[idx] == 1) {
-        d_conc_SW[idx] = 0.0;
-    }
+    if (!c.soil) return;
+    const dim3 b(32, 8);
+    k_soil<<<cell_grid2d(c, b), b>>>(view(c), c.dtfl, c.d_soil_rate, c.d_soil_Ks,
+                                     c.d_soil_f0, c.d_soil_k, c.d_soil_twet);
+    CUDA_LAUNCH_CHECK();
 }
 
-void cuda_ade_adjust(CudaMemoryManager& cmem, int it) {
-    if (it <= 1) return;
-
-    CudaGridData& g = cmem.grid;
-    dim3 block(BLOCK_X, BLOCK_Y);
-    dim3 grid_dim(ceil_div(g.NROWS, BLOCK_X), ceil_div(g.NCOLS, BLOCK_Y));
-
-    kernel_ade_adjust<<<grid_dim, block>>>(
-        g.d_conc_SW, g.d_h, g.d_h0,
-        g.d_ldry, g.d_ldry_prev,
-        g.MROWS, g.NROWS, g.NCOLS);
-
-    CUDA_CHECK(cudaDeviceSynchronize());
+void gpu_k_phase1(CudaGridData& c)
+{
+    k_phase1<<<static_cast<unsigned int>(c.ntiles), tile_block(c)>>>(view(c), geo(c), c.d_act);
+    CUDA_LAUNCH_CHECK();
 }
 
-#undef IDX
+void gpu_k_flux(CudaGridData& c)
+{
+    k_flux<<<static_cast<unsigned int>(c.ntiles), tile_block(c)>>>(view(c), geo(c), c.d_act);
+    CUDA_LAUNCH_CHECK();
+}
+
+void gpu_k_update(CudaGridData& c)
+{
+    k_update<<<static_cast<unsigned int>(c.ntiles), tile_block(c)>>>(view(c), geo(c), c.d_act, c.d_wnew);
+    CUDA_LAUNCH_CHECK();
+    // wet-tile history: w2 <- w1, w1 <- wnew (pointer rotation)
+    unsigned char* old_w2 = c.d_w2;
+    c.d_w2 = c.d_w1;
+    c.d_w1 = c.d_wnew;
+    c.d_wnew = old_w2;
+}
+
+void gpu_k_halo_pack(CudaGridData& c, double* const* dfields, int nd,
+                     float* const* ffields, int nf, bool both)
+{
+    HaloFields hf{};
+    for (int i = 0; i < nd; i++) hf.d[i] = dfields[i];
+    for (int i = 0; i < nf; i++) hf.f[i] = ffields[i];
+    hf.nd = nd; hf.nf = nf;
+    const unsigned int b = 256;
+    const dim3 grid(static_cast<unsigned int>((c.MROWS + b - 1) / b), nd + nf);
+    k_halo_pack<<<grid, b>>>(hf, c.MROWS, c.NCOLS, c.d_halo_send, c.halo_cap, both ? 1 : 0);
+    CUDA_LAUNCH_CHECK();
+}
+
+void gpu_k_halo_unpack(CudaGridData& c, double* const* dfields, int nd,
+                       float* const* ffields, int nf, bool west, bool east)
+{
+    HaloFields hf{};
+    for (int i = 0; i < nd; i++) hf.d[i] = dfields[i];
+    for (int i = 0; i < nf; i++) hf.f[i] = ffields[i];
+    hf.nd = nd; hf.nf = nf;
+    const unsigned int b = 256;
+    const dim3 grid(static_cast<unsigned int>((c.MROWS + b - 1) / b), nd + nf);
+    k_halo_unpack<<<grid, b>>>(hf, c.MROWS, c.NCOLS, c.d_halo_recv, c.halo_cap,
+                               west ? 1 : 0, east ? 1 : 0);
+    CUDA_LAUNCH_CHECK();
+}
+
+double gpu_k_max_dh(CudaGridData& c)
+{
+    k_max_dh<<<static_cast<unsigned int>(c.ntiles), tile_block(c)>>>(view(c), geo(c), c.d_h0, c.d_blk_max);
+    CUDA_LAUNCH_CHECK();
+    // reuse the min/max reduction (min part unused)
+    k_reduce<<<1, RED_THREADS>>>(c.d_blk_max, c.d_blk_max, c.ntiles, c.d_red);
+    CUDA_LAUNCH_CHECK();
+    double r[2];
+    CUDA_CHECK(cudaMemcpy(r, c.d_red, sizeof(r), cudaMemcpyDeviceToHost));
+    return r[1];
+}
+
+double cuda_tiles_mean_active_fraction()
+{
+    if (!g_last || g_last->tile_steps == 0 || g_last->ntiles == 0) return 1.0;
+    unsigned long long n = 0;
+    CUDA_CHECK(cudaMemcpy(&n, g_last->d_active_count, sizeof(n), cudaMemcpyDeviceToHost));
+    return static_cast<double>(n) /
+           (static_cast<double>(g_last->tile_steps) * static_cast<double>(g_last->ntiles));
+}
 
 #endif // USE_CUDA

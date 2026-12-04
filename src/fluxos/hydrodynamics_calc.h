@@ -42,6 +42,11 @@
 // Raw-pointer view of the regular-mesh state for the shared solver core
 fx::Grid make_grid(GlobVar& ds);
 
+// Dry-tile skipping: active set of the coming step (call before Courant)
+void tiles_prepare(GlobVar& ds);
+void tiles_begin_step(GlobVar& ds);
+double tiles_mean_active_fraction();
+
 // Courant condition on this rank (caller reduces across ranks)
 void courant_calc(GlobVar& ds, double& dtfl_local, double& hpall_local);
 

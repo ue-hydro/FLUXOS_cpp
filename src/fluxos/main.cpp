@@ -40,6 +40,8 @@
 #include <string>
 #include <memory> 
 #include <chrono>
+#include <cstdio>
+#include <algorithm>
 #include <ctime>  
 
 #include <vector> 
@@ -63,6 +65,7 @@ using json = nlohmann::json;
 #ifdef USE_CUDA
 #include "cuda_memory.h"
 #include "cuda_kernels.h"
+#include "gpu_step.h"
 #endif
 
 #include "soil_infiltration.h"
@@ -83,6 +86,8 @@ using json = nlohmann::json;
 #include "trimesh/tri_cuda_kernels.h"
 #endif
 #endif // USE_TRIMESH
+
+static bool use_trimesh_flag_for_perf(const GlobVar& ds) { return ds.mesh_type == "triangular"; }
 
 int main(int argc, char* argv[])
 {
@@ -452,8 +457,8 @@ int main(int argc, char* argv[])
 
         // Regular mesh CUDA initialization (only when not using trimesh)
 #ifdef USE_CUDA
-        cuda_mem.allocate(ds.MROWS, ds.MCOLS);
-        cuda_mem.copy_all_to_device(ds);
+        gpu_select_device(true);
+        gpu_init(ds, cuda_mem, logFLUXOSfile);
         logFLUXOSfile << "\n > CUDA GPU acceleration enabled\n";
 #endif
 
@@ -470,8 +475,14 @@ int main(int argc, char* argv[])
     // #######################################################
     bool steady_state_reached = false;
 
+    // Performance counters (printed at the end of the run)
+    const auto perf_t0 = std::chrono::steady_clock::now();
+    double perf_output_s = 0.0;
+    unsigned long long perf_steps = 0;
+
     while(ds.tim <= ds.ntim)
     {
+        perf_steps++;
         // Reset vars
         ds.dtfl=9.e10;
         hpall = 0.0f;
@@ -495,10 +506,10 @@ int main(int argc, char* argv[])
         // ---- Regular mesh Courant condition ----
 #ifdef USE_CUDA
         // GPU Courant condition
-        cuda_mem.update_scalars(ds);
-        cuda_courant_condition(cuda_mem, dtfl_local, hpall_local);
+        gpu_courant(ds, cuda_mem, dtfl_local, hpall_local);
 #else
-        // CPU: Courant condition (OpenMP reduction, solver_core.h)
+        // CPU: active tiles of this step, then the Courant condition
+        tiles_begin_step(ds);
         courant_calc(ds, dtfl_local, hpall_local);
 #endif
 
@@ -582,10 +593,10 @@ int main(int argc, char* argv[])
 
         // ---- Regular mesh forcing ----
 #ifdef USE_CUDA
-        // Copy fields from GPU to host for CPU-based forcing
-        cuda_mem.update_scalars(ds);
-        cuda_mem.copy_output_fields_to_host(ds);
-#endif
+        // GPU: forcing kernels (host forcing only with ADE)
+        errflag = gpu_forcing(ds, cuda_mem, nchem, soil_config);
+        if (errflag) mpi_domain.abort(EXIT_FAILURE);
+#else
         errflag = add_meteo(ds, nchem);
 
         if (errflag) mpi_domain.abort(EXIT_FAILURE);
@@ -601,10 +612,6 @@ int main(int argc, char* argv[])
 
         // Water-level (stage) boundary: re-impose level(t) on BC cells
         apply_water_level_bc(ds, nchem);
-
-#ifdef USE_CUDA
-        // Copy forcing-modified fields back to GPU
-        cuda_mem.copy_all_to_device(ds);
 #endif
 
 #ifdef USE_TRIMESH
@@ -654,20 +661,13 @@ int main(int argc, char* argv[])
             // REGULAR MESH SOLVERS (original code, unchanged)
             // ============================================================
 #ifdef USE_CUDA
-            // GPU: Dynamic wave solver
-            cuda_mem.update_scalars(ds);
-            cuda_hydrodynamics_calc(cuda_mem);
+            // GPU: dynamic wave solver (halo exchange between GPUs inside)
+            gpu_hydro(ds, cuda_mem);
 
-            // ADE solver: concentration adjustment on GPU, flux sweep on CPU
+            // ADE solver on the CPU with the GPU's flow fields
             if(ds.ade_solver==true){
                 for(int ichem=0;ichem<(int)chem_mobile.size();ichem++){
-                    cuda_mem.copy_conc_to_device(ds, chem_mobile[ichem]);
-                    cuda_ade_adjust(cuda_mem, it);
-                    cuda_mem.copy_conc_to_host(ds, chem_mobile[ichem]);
-                    // Copy fields needed by CPU ADE sweep
-                    cuda_mem.copy_output_fields_to_host(ds);
-                    adesolver_calc(ds, it, chem_mobile[ichem]);
-                    cuda_mem.copy_conc_to_device(ds, chem_mobile[ichem]);
+                    gpu_ade(ds, cuda_mem, it, chem_mobile[ichem]);
                 };
             }
 #else
@@ -710,8 +710,8 @@ int main(int argc, char* argv[])
 
                 // Regular mesh: compare h to h0
 #ifdef USE_CUDA
-                cuda_mem.copy_output_fields_to_host(ds);
-#endif
+                max_dh = gpu_max_dh(cuda_mem);
+#else
                 {
                     const unsigned int NCOLS_local = ds.NCOLS;
                     const unsigned int NROWS_local = ds.NROWS;
@@ -726,6 +726,7 @@ int main(int argc, char* argv[])
                         }
                     }
                 }
+#endif
 
 #ifdef USE_TRIMESH
             }
@@ -797,13 +798,15 @@ int main(int argc, char* argv[])
 
             // ---- Regular mesh CSV output ----
 #ifdef USE_CUDA
-            // Copy output fields from GPU to host for writing
-            cuda_mem.copy_output_fields_to_host(ds);
+            // Results from the GPU to the host copy
+            gpu_download_output(ds, cuda_mem);
 #endif
+            const auto perf_o0 = std::chrono::steady_clock::now();
             outwritestatus = write_results(
                 ds,
                 std::round(print_next),
                 elapsed_seconds);
+            perf_output_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - perf_o0).count();
 
             if(outwritestatus == true)
             {
@@ -831,6 +834,27 @@ int main(int argc, char* argv[])
         // Exit loop if steady state was reached (after final output)
         if (steady_state_reached) break;
 
+    }
+
+    {
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - perf_t0).count();
+        const double ncells = static_cast<double>(ds.NROWS) * static_cast<double>(ds.NCOLS_global ? ds.NCOLS_global : ds.NCOLS);
+        if (is_root && !use_trimesh_flag_for_perf(ds)) {
+            char buf[400];
+            std::snprintf(buf, sizeof(buf),
+                "Performance: %llu steps | %.0f cells | wall %.2f s (output %.2f s) | %.1f Mcell-steps/s | ranks %d | active tiles %.1f%%",
+                perf_steps, ncells, wall, perf_output_s,
+                ncells * static_cast<double>(perf_steps) / std::max(wall - perf_output_s, 1e-9) / 1e6,
+                mpi_domain.size,
+#ifdef USE_CUDA
+                100.0 * cuda_tiles_mean_active_fraction()
+#else
+                100.0 * tiles_mean_active_fraction()
+#endif
+                );
+            std::cout << buf << std::endl;
+            logFLUXOSfile << buf << "\n";
+        }
     }
 
     // #######################################################

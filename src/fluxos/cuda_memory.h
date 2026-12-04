@@ -14,8 +14,14 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-// Copyright 2019, Diogo Costa
-// CUDA GPU acceleration for FLUXOS
+// ---------------------------------------------------------------------------
+// GPU (CUDA) state of the regular-mesh solver on one rank.
+//
+// The whole model state lives on the GPU for the entire run. The host copy
+// (GlobVar) is refreshed only when results are written (and every step only
+// when the advection-dispersion module is on). Several GPUs = several MPI
+// ranks, one GPU each, exchanging one ghost column per side (gpu_step.cpp).
+// ---------------------------------------------------------------------------
 
 #ifndef CUDA_MEMORY_H_INCLUDED
 #define CUDA_MEMORY_H_INCLUDED
@@ -27,81 +33,90 @@
 class GlobVar;
 
 struct CudaGridData {
-    size_t MROWS, MCOLS;
-    size_t total_size; // MROWS * MCOLS
+    // ---- layout ------------------------------------------------------------
+    size_t MROWS = 0, MCOLS = 0, total = 0;
+    unsigned int NROWS = 0, NCOLS = 0;
+    unsigned int icol_edge_w = 1, icol_edge_e = 0;
 
-    // Scalar constants (updated each timestep)
-    double hdry, gacc, cfl, cvdef, nuem, dtfl;
-    size_t dxy, arbase;
-    unsigned int NROWS, NCOLS;
-    double NODATA_VALUE;
+    // ---- constants (refreshed every step) ----------------------------------
+    double hdry = 0, gacc = 0, nuem = 0, cvdef = 0, dtfl = 0;
+    double dxy = 0, arbase = 0, manning_n = 0, cfl = 0, NODATA = 0;
 
-    // Device pointers for double matrices
-    double *d_z, *d_zb, *d_h, *d_ux, *d_uy;
-    double *d_qx, *d_qy, *d_qxf, *d_qyf;
-    double *d_us, *d_dh, *d_dqx, *d_dqy;
-    double *d_ks;
-    double *d_fe_1, *d_fe_2, *d_fe_3;
-    double *d_fn_1, *d_fn_2, *d_fn_3;
-    double *d_twetimetracer;
-    double *d_h0;
+    // ---- model fields (device) ---------------------------------------------
+    double *d_z = nullptr, *d_zb = nullptr, *d_h = nullptr;
+    double *d_qx = nullptr, *d_qy = nullptr, *d_us = nullptr, *d_ks = nullptr;
+    double *d_twet = nullptr, *d_h0 = nullptr;
+    double *d_fe1 = nullptr, *d_fe2 = nullptr, *d_fe3 = nullptr;
+    double *d_fn1 = nullptr, *d_fn2 = nullptr, *d_fn3 = nullptr;
+    float  *d_ldry = nullptr, *d_neumann = nullptr, *d_ldry_prev = nullptr;
+    float  *d_wl_mask = nullptr;                 // stage-boundary cells (optional)
 
-    // Device pointers for float matrices
-    float *d_ldry, *d_innerNeumannBCWeir, *d_ldry_prev;
+    // ---- soil infiltration (optional) --------------------------------------
+    bool soil = false;
+    double *d_soil_rate = nullptr, *d_soil_Ks = nullptr, *d_soil_f0 = nullptr;
+    double *d_soil_k = nullptr, *d_soil_twet = nullptr;
 
-    // Device pointer for concentration (one species at a time)
-    double *d_conc_SW;
+    // ---- dry-tile skipping -------------------------------------------------
+    unsigned int TR = 32, TC = 8, ntr = 0, ntc = 0;
+    size_t ntiles = 0;
+    unsigned char *d_w1 = nullptr, *d_w2 = nullptr, *d_wnew = nullptr;
+    unsigned char *d_touched = nullptr, *d_act = nullptr;
+    unsigned long long *d_active_count = nullptr;
+    bool tiles_enabled = true, tiles_all = false;
+    unsigned long long tile_steps = 0;
 
-    // Soil infiltration device arrays (Horton decay model)
-    double *d_soil_infil_rate;
-    double *d_soil_Ks;
-    double *d_soil_f0;
-    double *d_soil_k;
-    double *d_soil_wetting_time;
-    bool soil_allocated;
+    // ---- reductions --------------------------------------------------------
+    double *d_blk_min = nullptr, *d_blk_max = nullptr, *d_red = nullptr;
 
-    // Reduction buffers
-    double *d_block_reduce;
-    double *d_reduce_result;   // preallocated 2-element buffer for final reduction
-    size_t num_blocks;
+    // ---- water-level boundary cells (this rank) ------------------------------
+    unsigned int nwl = 0;
+    unsigned int *d_wl_ir = nullptr, *d_wl_ic = nullptr;
+    unsigned int *d_wl_irin = nullptr, *d_wl_icin = nullptr;
+    double *d_wl_dv = nullptr;
+    double *d_wl_vol = nullptr;                   // [vin, vout, cum] since start
+
+    // ---- halo exchange buffers ---------------------------------------------
+    size_t halo_cap = 0;                          // doubles per side
+    double *d_halo_send = nullptr, *d_halo_recv = nullptr;   // [west | east]
+    double *h_halo_send = nullptr, *h_halo_recv = nullptr;   // pinned host
 };
 
 class CudaMemoryManager {
 public:
     CudaGridData grid;
 
-    CudaMemoryManager();
+    CudaMemoryManager() = default;
     ~CudaMemoryManager();
 
-    void allocate(size_t MROWS, size_t MCOLS);
+    // Allocate the device fields for ds (local strip) and copy everything.
+    void allocate_and_upload(GlobVar& ds);
     void deallocate();
 
-    // Bulk transfer: all fields from Armadillo to GPU (call once at init)
-    void copy_all_to_device(GlobVar& ds);
+    // Fields written to the results file (+ wet flags, h0, soil rate).
+    void download_output(GlobVar& ds);
+    // Fields changed by the forcing modules (host forcing path, ADE runs).
+    void download_forcing_fields(GlobVar& ds);
+    void upload_forcing_fields(GlobVar& ds);
+    // Fields read by the CPU advection-dispersion solver.
+    void download_ade_fields(GlobVar& ds);
 
-    // Bulk transfer: all fields from GPU back to Armadillo
-    void copy_all_to_host(GlobVar& ds);
-
-    // Transfer only output-relevant fields (for write_results)
-    void copy_output_fields_to_host(GlobVar& ds);
-
-    // Update scalar constants on device (call each timestep)
+    // Constants that change every step.
     void update_scalars(GlobVar& ds);
 
-    // Concentration field for a specific chemical species
-    void copy_conc_to_device(GlobVar& ds, int ichem);
-    void copy_conc_to_host(GlobVar& ds, int ichem);
-
-    // Soil infiltration GPU memory
-    void allocate_soil();
-    void copy_soil_to_device(GlobVar& ds);
-    void copy_soil_to_host(GlobVar& ds);
-
-    void sync();
+    size_t bytes_allocated() const { return bytes_; }
 
 private:
-    bool allocated;
+    bool allocated_ = false;
+    size_t bytes_ = 0;
 };
+
+// Thin wrappers so host .cpp files need no CUDA headers
+void cuda_copy_d2h(void* dst, const void* src, size_t bytes);
+void cuda_copy_h2d(void* dst, const void* src, size_t bytes);
+void cuda_sync();
+// One GPU per rank on a node: device = node-local rank % devices
+// (FLUXOS_GPU_DEVICE overrides). Returns the device id used.
+int cuda_select_device(int local_rank, int verbose);
 
 #endif // USE_CUDA
 #endif // CUDA_MEMORY_H_INCLUDED
