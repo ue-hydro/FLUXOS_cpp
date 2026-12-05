@@ -8,6 +8,14 @@ advection–dispersion transport.
 
 📖 **[Documentation on ReadTheDocs](https://fluxos-cpp.readthedocs.io)** · 📽 **[Slide decks in `in_a_nutshell/`](in_a_nutshell/)**
 
+> **This is FLUXOS version 1** (branch `version_1`, a frozen copy of `master`).
+> **Version 2** is on the branch [`version_2_dev`](https://github.com/ue-hydro/FLUXOS_cpp/tree/version_2_dev) (under development). It adds MPI and multi-GPU runs of the regular mesh (regular-mesh MPI does not work in version 1), exact dry-tile skipping, load balancing, a parallel result writer, a water-level boundary, Manning friction and solver fixes.
+>
+> ```bash
+> git clone -b version_1     https://github.com/ue-hydro/FLUXOS_cpp.git   # version 1 (this page)
+> git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git   # version 2
+> ```
+
 ## Table of Contents
 
 * [Quick start](#quick-start)
@@ -111,20 +119,10 @@ and MT3DMS.
 
 ## Branches
 
-**Active**
-* `main` — primary branch with latest verified updates
-* `development` — integration branch for verifying feature branches before merging with main
-* `supporting_scripts` — feature branch for Python / MATLAB preprocessing and analysis scripts
-
-**Archived**
-* `adesolver`, `adesolver_wintra` — earlier feature branches, merged into main
-
-If you have a local clone from before the `master → main` rename:
-```
-git branch -m master main
-git fetch -p origin
-git branch -u origin/main main
-```
+* `version_1` — version 1 (this branch; a frozen copy of `master`, fixes only)
+* `version_2_dev` — version 2, under development (MPI and multi-GPU regular mesh, dry-tile skipping, load balancing, water-level boundary, Manning friction)
+* `master` — the original default branch (same content as `version_1`)
+* `develop`, `develop_soil` — earlier development branches
 
 ## Reading material
 

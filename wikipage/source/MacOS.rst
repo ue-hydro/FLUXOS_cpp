@@ -25,7 +25,7 @@ Quick Start (Apple Silicon / Intel, via Homebrew)
    brew install open-mpi
 
    # 3. Clone and build
-   git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_1 https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
    mkdir build && cd build
    cmake -DMODE_release=ON ..

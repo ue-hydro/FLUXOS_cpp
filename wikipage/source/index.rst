@@ -6,6 +6,15 @@ Welcome to FLUXOS Documentation
 
 **FLUXOS** is a high-performance, physics-based hydrodynamic and solute transport model designed for basin-scale environmental simulations. It solves the 2-D shallow water equations on either a regular Cartesian mesh or an unstructured triangular mesh, with optional advection–dispersion solute transport and soil-infiltration loss.
 
+.. note::
+
+   This is the documentation of **FLUXOS version 1** (branch ``version_1``).
+   **Version 2** (branch ``version_2_dev``, under development) adds MPI and
+   multi-GPU runs of the regular mesh (MPI of the regular mesh does not work
+   in version 1), exact dry-tile skipping, load balancing, a parallel result
+   writer, a water-level boundary, Manning friction and solver fixes. Get it
+   with ``git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git``.
+
 Key Features
 ------------
 
@@ -28,7 +37,7 @@ All paths below assume you have cloned the repository:
 
 .. code-block:: bash
 
-   git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_1 https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
 
 **1. Build and run inside a container**
