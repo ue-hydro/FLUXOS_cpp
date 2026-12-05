@@ -24,7 +24,7 @@ Open the Ubuntu shell, then follow the native Linux quick-start:
 
    sudo apt-get install cmake libarmadillo-dev libomp-dev \
                         nlohmann-json3-dev libhdf5-dev
-   git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
    mkdir build && cd build
    cmake -DMODE_release=ON ..
