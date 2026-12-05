@@ -8,6 +8,23 @@ advection–dispersion transport.
 
 📖 **[Documentation on ReadTheDocs](https://fluxos-cpp.readthedocs.io)** · 📽 **[Slide decks in `in_a_nutshell/`](in_a_nutshell/)**
 
+> **This is FLUXOS version 2** (branch `version_2_dev`, under development).
+> Version 1 is on the branch [`version_1`](https://github.com/ue-hydro/FLUXOS_cpp/tree/version_1).
+>
+> | Regular mesh | Version 1 | **Version 2** |
+> |---|---|---|
+> | MPI | stops with an invalid-communicator error | **works**; byte-identical to a serial run |
+> | GPUs | one | **one or several** (one MPI process per GPU, one or more nodes) |
+> | Dry areas | every cell computed | **dry tiles skipped exactly** |
+> | Load balancing | – | **MPI strips rebalanced by wet area** |
+> | Output | serial | **parallel writer + MPI-IO** (92 M cells in ~1 s) |
+> | Boundaries | – | **water-level (stage) boundary, Manning friction** |
+> | Known defects | north/east flux bias, bank oscillation | **fixed** (so results differ from v1) |
+> | Triangular mesh | – | unchanged |
+>
+> Measured on one GPU node: one A100 ≈ 5× all 128 CPU cores on a typical flood, ≈ 27× when the whole domain is wet.
+> Details: [Version 2 vs version 1](wikipage/source/Version2.rst) · [measured timings](wikipage/source/HPC.rst).
+
 ## Table of Contents
 
 * [Quick start](#quick-start)
@@ -19,12 +36,8 @@ advection–dispersion transport.
 
 ## Quick start
 
-The current version is **version 2** (branch `version_2`: MPI and multi-GPU
-for the regular mesh, dry-tile skipping, load balancing; see
-[What's new](wikipage/source/Version2.rst)):
-
 ```bash
-git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
+git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git
 cd FLUXOS_cpp
 ```
 
@@ -152,14 +165,15 @@ and MT3DMS.
 
 ## Branches
 
-* `version_2` — current version: MPI and multi-GPU regular-mesh solver, dry-tile skipping, load balancing, water-level boundary, Manning friction ([what's new](wikipage/source/Version2.rst))
-* `master` — version 1
+* `version_2_dev` — current version: MPI and multi-GPU regular-mesh solver, dry-tile skipping, load balancing, water-level boundary, Manning friction ([what's new](wikipage/source/Version2.rst))
+* `version_1` — version 1 (a frozen copy of `master`)
+* `master` — the original default branch (same content as `version_1`)
 * `develop`, `develop_soil` — earlier development branches
 
 Switch an existing clone to version 2:
 ```
 git fetch origin
-git switch version_2
+git switch version_2_dev
 ```
 
 ## Reading material

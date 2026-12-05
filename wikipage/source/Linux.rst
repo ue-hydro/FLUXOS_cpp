@@ -18,7 +18,7 @@ For users familiar with Linux development:
                         nlohmann-json3-dev libhdf5-dev
 
    # Clone and build
-   git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
    mkdir build && cd build
    cmake -DMODE_release=ON ..
@@ -169,7 +169,7 @@ On HPC systems with environment modules:
    module load openmpi/4.1.1
 
    # Clone repository
-   git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
 
    # Build with MPI support (add -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80

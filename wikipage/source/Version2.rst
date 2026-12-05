@@ -1,11 +1,66 @@
-What's New in Version 2
+Version 2 vs Version 1
 ==================================
 
-FLUXOS version 2 lives on the ``version_2`` branch of
-https://github.com/ue-hydro/FLUXOS_cpp. It makes the regular-mesh solver run
-on every parallel back end (OpenMP, MPI, one GPU, several GPUs) with the same
-results, and makes it fast enough for street-scale grids of tens to hundreds
-of millions of cells.
+FLUXOS has two versions on GitHub (https://github.com/ue-hydro/FLUXOS_cpp):
+
+* ``version_1`` — version 1, a frozen copy of ``master`` (December 2026).
+* ``version_2_dev`` — **version 2 (this documentation)**, under active
+  development. It makes the regular-mesh solver run on every parallel back
+  end (OpenMP, MPI, one GPU, several GPUs) with the same results, and fast
+  enough for street-scale grids of tens to hundreds of millions of cells.
+
+Differences at a glance
+-----------------------
+
+.. list-table::
+   :widths: 26 37 37
+   :header-rows: 1
+
+   * - Feature (regular mesh)
+     - Version 1 (``version_1``)
+     - Version 2 (``version_2_dev``)
+   * - MPI
+     - stops with an invalid-communicator error
+     - column strips with ghost columns; byte-identical to a serial run for
+       any number of processes
+   * - GPUs
+     - one GPU only
+     - one or several GPUs (one MPI process per GPU, one or several nodes);
+       1, 2 and 4 GPUs give identical results
+   * - CPU and GPU code
+     - separate implementations
+     - one shared solver core; GPU = CPU to ~1e-11 m (grids ≥ 2.5 m)
+   * - Dry areas
+     - every cell computed every step
+     - dry 32×8 tiles skipped exactly (same results)
+   * - Load balancing
+     - –
+     - MPI strips rebalanced by wet area (CPU, on by default)
+   * - Result output
+     - serial writer
+     - parallel writer and MPI-IO, identical files (92 M cells: ~1 s)
+   * - Speed, OpenMP 8 threads, 5 m test grid
+     - 174.8 s [#same]_
+     - 7.4 s (23.5×)
+   * - Boundaries and friction
+     - –
+     - time-varying water-level (stage) boundary; Manning bed friction
+       (``MANNING_N``)
+   * - Known defects
+     - north/east flux bias; oscillation at banks; uninitialised clock
+     - fixed
+   * - Build and run
+     - ``fluxos``, ``fluxos_mpi``, ``fluxos_cuda``
+     - same executables and CMake options; ``fluxos_cuda`` built with MPI
+       runs on several GPUs; new tuning variables (``FLUXOS_DRY_SKIP``,
+       ``FLUXOS_REBALANCE_*``, ``FLUXOS_GPU_DEVICE``)
+   * - Triangular mesh
+     - –
+     - unchanged (results identical to version 1)
+
+.. [#same] Measured on a laptop against the solver before the version 2 speed
+   work, with the same physics, so the outputs are identical; the version 1
+   solver itself also has the defects listed in the table.
 
 Getting version 2
 -----------------
@@ -13,18 +68,18 @@ Getting version 2
 .. code-block:: bash
 
    # new clone
-   git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
 
    # existing clone
    git fetch origin
-   git switch version_2
+   git switch version_2_dev
 
 Then build and run as described in :doc:`Build` ("Build and Run: the Four
 Parallel Modes").
 
-Main changes (regular mesh)
----------------------------
+Main changes in detail (regular mesh)
+-------------------------------------
 
 **Parallel back ends**
 
@@ -72,9 +127,9 @@ Main changes (regular mesh)
 Upgrading from version 1
 ------------------------
 
-* **Requirements:** C++17 compiler and CMake 3.18 or newer.
-* **Executables:** ``fluxos`` (OpenMP), ``fluxos_mpi`` (MPI + OpenMP),
-  ``fluxos_cuda`` (one GPU, or several GPUs when built with MPI).
+* **Requirements and executables** are the same (C++17, CMake 3.18;
+  ``fluxos``, ``fluxos_mpi``, ``fluxos_cuda``). Build the CUDA executable
+  with ``-DUSE_MPI=ON`` as well to use several GPUs.
 * **Inputs:** version 1 modset files run unchanged.
 * **Results:** regular-mesh results differ from version 1 because of the
   fixes above (version 1 had a north/east bias and an oscillation at banks).

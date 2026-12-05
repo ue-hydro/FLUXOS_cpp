@@ -600,6 +600,7 @@
 
         <!-- Slide 1: Title -->
         <div class="slide title-slide active" data-slide="1">
+            <div class="version-badge reveal-subtitle" style="display:inline-block;margin:0 0 18px;padding:7px 18px;border-radius:999px;font-size:1rem;font-weight:600;letter-spacing:.3px;background:#2f7ef5;color:#fff;">Version 2 &middot; <code style="color:#fff;background:none">version_2_dev</code> &middot; MPI &amp; multi-GPU &mdash; differences from version 1 on the next slide</div>
             <h1 class="reveal-title">FLUX<span>OS</span></h1>
             <div class="subtitle reveal-subtitle">2D Hydrodynamic &amp; Solute Transport Modelling Framework</div>
             <div class="tagline reveal-tagline">
@@ -612,8 +613,38 @@
             <button class="pdf-btn" onclick="exportToPDF()">&#128196; Export to PDF</button>
         </div>
 
-        <!-- Slide 2: Table of Contents -->
+                <!-- Slide 2: Version 2 vs version 1 -->
         <div class="slide" data-slide="2">
+            <div class="slide-header">
+                <h2>Version 2 vs Version 1</h2>
+            </div>
+            <div class="slide-content">
+                <p style="margin-bottom: 8px; font-size: 0.95rem;">This guide is for <strong>version 2</strong> (branch <code>version_2_dev</code>, under development). Version 1 stays available on the branch <code>version_1</code>. Regular mesh:</p>
+                <style>.vtab td,.vtab th{padding:7px 14px !important;line-height:1.3}</style>
+                <table class="vtab" style="margin-bottom: 12px; font-size: 0.88rem;">
+                    <tr><th style="width:18%">Feature</th><th style="width:34%">Version 1 &mdash; <code style="color:inherit;background:none">version_1</code></th><th>Version 2 &mdash; <code style="color:inherit;background:none">version_2_dev</code></th></tr>
+                    <tr><td><strong>MPI</strong></td><td>stops with an invalid-communicator error</td><td><strong>works</strong> &mdash; byte-identical to a serial run</td></tr>
+                    <tr><td><strong>GPUs</strong></td><td>one</td><td><strong>one or several</strong> (one MPI process per GPU, one or more nodes)</td></tr>
+                    <tr><td><strong>Dry areas</strong></td><td>every cell computed every step</td><td><strong>dry 32&times;8 tiles skipped exactly</strong></td></tr>
+                    <tr><td><strong>Load balancing</strong></td><td>&ndash;</td><td><strong>MPI strips rebalanced by wet area</strong></td></tr>
+                    <tr><td><strong>Output</strong></td><td>serial writer</td><td><strong>parallel writer + MPI-IO</strong> (92 M cells in ~1 s)</td></tr>
+                    <tr><td><strong>Boundaries</strong></td><td>&ndash;</td><td><strong>water-level (stage) boundary, Manning friction</strong></td></tr>
+                    <tr><td><strong>Known defects</strong></td><td>north/east flux bias, bank oscillation</td><td><strong>fixed</strong> (results differ from v1)</td></tr>
+                    <tr><td><strong>Triangular mesh</strong></td><td>same</td><td>unchanged (identical results)</td></tr>
+                </table>
+                <div class="highlight-box info" style="padding: 10px 18px; margin: 0; font-size: 0.9rem;">
+                    Measured on one GPU node: one A100 &asymp; 5&times; all 128 CPU cores on a typical flood, &asymp; 27&times; when the whole domain is wet.
+                    Get it: <code>git clone -b version_2_dev https://github.com/ue-hydro/FLUXOS_cpp.git</code>
+                </div>
+            </div>
+            <div class="slide-footer">
+                <div class="logo">FLUX<span>OS</span></div>
+                <div class="page-number">2</div>
+            </div>
+        </div>
+
+<!-- Slide 3: Table of Contents -->
+        <div class="slide" data-slide="3">
             <div class="slide-header">
                 <h2>Contents</h2>
             </div>
@@ -621,6 +652,7 @@
                 <div class="two-column" style="gap: 60px;">
                     <div class="column">
                         <div style="font-size: 1.15rem; line-height: 2.2;">
+                            <p style="margin-bottom: 6px; color: #2f7ef5; font-weight: 600;">&bull; Version 2 vs Version 1</p>
                             <p style="margin-bottom: 8px;">&bull; What is FLUXOS?</p>
                             <p style="margin-bottom: 8px;">&bull; Core Capabilities</p>
                             <p style="margin-bottom: 8px;">&bull; Coupled Host Models</p>
@@ -648,12 +680,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">2</div>
+                <div class="page-number">3</div>
             </div>
         </div>
 
-        <!-- Slide 3: What is FLUXOS? -->
-        <div class="slide" data-slide="3">
+        <!-- Slide 4: What is FLUXOS? -->
+        <div class="slide" data-slide="4">
             <div class="slide-header">
                 <h2>What is FLUXOS?</h2>
             </div>
@@ -704,12 +736,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">3</div>
+                <div class="page-number">4</div>
             </div>
         </div>
 
-        <!-- Slide 4: Core Capabilities -->
-        <div class="slide" data-slide="4">
+        <!-- Slide 5: Core Capabilities -->
+        <div class="slide" data-slide="5">
             <div class="slide-header">
                 <h2>Core Capabilities</h2>
             </div>
@@ -753,12 +785,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">4</div>
+                <div class="page-number">5</div>
             </div>
         </div>
 
-        <!-- Slide 5: Coupled Host Models -->
-        <div class="slide" data-slide="5">
+        <!-- Slide 6: Coupled Host Models -->
+        <div class="slide" data-slide="6">
             <div class="slide-header">
                 <h2>Coupled Host Models</h2>
             </div>
@@ -789,19 +821,19 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">5</div>
+                <div class="page-number">6</div>
             </div>
         </div>
 
-        <!-- Slide 6: Section - Mesh & Numerical Methods -->
-        <div class="slide section-slide" data-slide="6">
+        <!-- Slide 7: Section - Mesh & Numerical Methods -->
+        <div class="slide section-slide" data-slide="7">
             <div class="section-number">01</div>
             <h2>Mesh &amp; Numerical Methods</h2>
             <div class="logo-pair"><img src="ue-hydro_logo.svg" alt="UE-hydro" class="uehydro-logo"><span class="logo-sep"></span><img src="uevora_logo.png" alt="University of &Eacute;vora" class="university-logo"></div>
         </div>
 
-        <!-- Slide 7: Regular Cartesian Mesh -->
-        <div class="slide" data-slide="7">
+        <!-- Slide 8: Regular Cartesian Mesh -->
+        <div class="slide" data-slide="8">
             <div class="slide-header">
                 <h2>Regular Cartesian Mesh</h2>
             </div>
@@ -842,12 +874,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">7</div>
+                <div class="page-number">8</div>
             </div>
         </div>
 
-        <!-- Slide 8: Triangular Mesh -->
-        <div class="slide" data-slide="8">
+        <!-- Slide 9: Triangular Mesh -->
+        <div class="slide" data-slide="9">
             <div class="slide-header">
                 <h2>Unstructured Triangular Mesh</h2>
             </div>
@@ -887,12 +919,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">8</div>
+                <div class="page-number">9</div>
             </div>
         </div>
 
-        <!-- Slide 9: SWE Conservative Vector Form -->
-        <div class="slide" data-slide="9">
+        <!-- Slide 10: SWE Conservative Vector Form -->
+        <div class="slide" data-slide="10">
             <div class="slide-header">
                 <h2>SWE: Conservative Vector Form</h2>
             </div>
@@ -949,12 +981,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">9</div>
+                <div class="page-number">10</div>
             </div>
         </div>
 
-        <!-- Slide 10: Finite Volume Discretization -->
-        <div class="slide" data-slide="10">
+        <!-- Slide 11: Finite Volume Discretization -->
+        <div class="slide" data-slide="11">
             <div class="slide-header">
                 <h2>Finite Volume Discretization</h2>
             </div>
@@ -1012,12 +1044,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">10</div>
+                <div class="page-number">11</div>
             </div>
         </div>
 
-        <!-- Slide 11: Roe Approximate Riemann Solver -->
-        <div class="slide" data-slide="11">
+        <!-- Slide 12: Roe Approximate Riemann Solver -->
+        <div class="slide" data-slide="12">
             <div class="slide-header">
                 <h2>Roe Approximate Riemann Solver</h2>
             </div>
@@ -1085,12 +1117,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">11</div>
+                <div class="page-number">12</div>
             </div>
         </div>
 
-        <!-- Slide 12: Wetting/Drying & Bed Friction -->
-        <div class="slide" data-slide="12">
+        <!-- Slide 13: Wetting/Drying & Bed Friction -->
+        <div class="slide" data-slide="13">
             <div class="slide-header">
                 <h2>Wetting/Drying &amp; Bed Friction</h2>
             </div>
@@ -1154,12 +1186,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">12</div>
+                <div class="page-number">13</div>
             </div>
         </div>
 
-        <!-- Slide 13: MUSCL Reconstruction & Barth-Jespersen Limiter -->
-        <div class="slide" data-slide="13">
+        <!-- Slide 14: MUSCL Reconstruction & Barth-Jespersen Limiter -->
+        <div class="slide" data-slide="14">
             <div class="slide-header">
                 <h2>MUSCL Reconstruction &amp; Limiter</h2>
             </div>
@@ -1226,12 +1258,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">13</div>
+                <div class="page-number">14</div>
             </div>
         </div>
 
-        <!-- Slide 14: ADE Solver: Two-Pass Formulation -->
-        <div class="slide" data-slide="14">
+        <!-- Slide 15: ADE Solver: Two-Pass Formulation -->
+        <div class="slide" data-slide="15">
             <div class="slide-header">
                 <h2>ADE Solver: Two-Pass Formulation</h2>
             </div>
@@ -1286,12 +1318,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">14</div>
+                <div class="page-number">15</div>
             </div>
         </div>
 
-        <!-- Slide 15: Soil Infiltration: Horton Decay Model -->
-        <div class="slide" data-slide="15">
+        <!-- Slide 16: Soil Infiltration: Horton Decay Model -->
+        <div class="slide" data-slide="16">
             <div class="slide-header">
                 <h2>Soil Infiltration: Horton Decay Model</h2>
             </div>
@@ -1343,12 +1375,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">15</div>
+                <div class="page-number">16</div>
             </div>
         </div>
 
-        <!-- Slide 16: Numerical Solver Summary -->
-        <div class="slide" data-slide="16">
+        <!-- Slide 17: Numerical Solver Summary -->
+        <div class="slide" data-slide="17">
             <div class="slide-header">
                 <h2>Numerical Solver Summary</h2>
             </div>
@@ -1432,19 +1464,19 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">16</div>
+                <div class="page-number">17</div>
             </div>
         </div>
 
-        <!-- Slide 17: Section - Parallelization -->
-        <div class="slide section-slide purple" data-slide="17">
+        <!-- Slide 18: Section - Parallelization -->
+        <div class="slide section-slide purple" data-slide="18">
             <div class="section-number">02</div>
             <h2>Parallelization &amp; Performance</h2>
             <div class="logo-pair"><img src="ue-hydro_logo.svg" alt="UE-hydro" class="uehydro-logo"><span class="logo-sep"></span><img src="uevora_logo.png" alt="University of &Eacute;vora" class="university-logo"></div>
         </div>
 
-        <!-- Slide 18: Parallelization Options -->
-        <div class="slide" data-slide="18">
+        <!-- Slide 19: Parallelization Options -->
+        <div class="slide" data-slide="19">
             <div class="slide-header">
                 <h2>Parallelization Options</h2>
             </div>
@@ -1506,12 +1538,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">18</div>
+                <div class="page-number">19</div>
             </div>
         </div>
 
-        <!-- Slide 19: CUDA GPU Kernels -->
-        <div class="slide" data-slide="19">
+        <!-- Slide 20: CUDA GPU Kernels -->
+        <div class="slide" data-slide="20">
             <div class="slide-header">
                 <h2>CUDA GPU Kernels</h2>
             </div>
@@ -1558,19 +1590,19 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">19</div>
+                <div class="page-number">20</div>
             </div>
         </div>
 
-        <!-- Slide 20: Section - Applications -->
-        <div class="slide section-slide green" data-slide="20">
+        <!-- Slide 21: Section - Applications -->
+        <div class="slide section-slide green" data-slide="21">
             <div class="section-number">03</div>
             <h2>Applications &amp; Tools</h2>
             <div class="logo-pair"><img src="ue-hydro_logo.svg" alt="UE-hydro" class="uehydro-logo"><span class="logo-sep"></span><img src="uevora_logo.png" alt="University of &Eacute;vora" class="university-logo"></div>
         </div>
 
-        <!-- Slide 21: Application Areas -->
-        <div class="slide" data-slide="21">
+        <!-- Slide 22: Application Areas -->
+        <div class="slide" data-slide="22">
             <div class="slide-header">
                 <h2>Application Areas</h2>
             </div>
@@ -1636,12 +1668,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">21</div>
+                <div class="page-number">22</div>
             </div>
         </div>
 
-        <!-- Slide 22: Technical Stack -->
-        <div class="slide" data-slide="22">
+        <!-- Slide 23: Technical Stack -->
+        <div class="slide" data-slide="23">
             <div class="slide-header">
                 <h2>Technical Stack</h2>
             </div>
@@ -1680,12 +1712,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">22</div>
+                <div class="page-number">23</div>
             </div>
         </div>
 
-        <!-- Slide 23: WebGL 3D Viewer -->
-        <div class="slide" data-slide="23">
+        <!-- Slide 24: WebGL 3D Viewer -->
+        <div class="slide" data-slide="24">
             <div class="slide-header">
                 <h2>WebGL 3D Viewer</h2>
             </div>
@@ -1728,12 +1760,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">23</div>
+                <div class="page-number">24</div>
             </div>
         </div>
 
-        <!-- Slide 24: Summary -->
-        <div class="slide" data-slide="24">
+        <!-- Slide 25: Summary -->
+        <div class="slide" data-slide="25">
             <div class="slide-header">
                 <h2>Summary</h2>
             </div>
@@ -1763,12 +1795,12 @@
             </div>
             <div class="slide-footer">
                 <div class="logo">FLUX<span>OS</span></div>
-                <div class="page-number">24</div>
+                <div class="page-number">25</div>
             </div>
         </div>
 
-        <!-- Slide 25: Thank You -->
-        <div class="slide title-slide" data-slide="25">
+        <!-- Slide 26: Thank You -->
+        <div class="slide title-slide" data-slide="26">
             <h1 style="font-size: 3.5rem;">Thank You</h1>
             <div class="subtitle" style="font-size: 1.8rem;">Questions &amp; Resources</div>
             <div style="margin-top: 3rem;">
