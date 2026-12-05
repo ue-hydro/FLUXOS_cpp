@@ -1,20 +1,38 @@
 High-Performance Computing (HPC)
 ==================================
 
-This section describes how to build and run FLUXOS on HPC clusters using MPI+OpenMP hybrid parallelization.
+This section describes how to build and run FLUXOS on HPC clusters: MPI +
+OpenMP on CPU nodes, and one or several GPUs on GPU nodes. The commands are
+the same as in :doc:`Build` ("Build and Run: the Four Parallel Modes"); this
+page adds job scripts, measured timings and the details of the domain
+decomposition.
 
 Overview
 --------
 
-FLUXOS supports five parallelization modes:
+FLUXOS builds three executables from one source tree:
 
-1. **OpenMP only**: For workstations and small domains
-2. **MPI only**: For distributed memory systems
-3. **Hybrid MPI+OpenMP**: For scalability on HPC clusters
-4. **CUDA GPU**: For maximum single-node performance with NVIDIA GPUs (recommended for large domains)
-5. **Hybrid MPI+OpenMP+CUDA**: For maximum scalability on GPU-equipped HPC clusters (recommended)
+.. list-table::
+   :widths: 30 25 45
+   :header-rows: 1
 
-The hybrid approach uses MPI for communication between nodes, OpenMP for parallelism within each node, and CUDA for GPU offloading of compute-intensive kernels.
+   * - Mode
+     - Executable
+     - Use
+   * - OpenMP
+     - ``fluxos``
+     - one computer; all its cores as threads
+   * - MPI + OpenMP
+     - ``fluxos_mpi``
+     - CPU nodes; one MPI process per NUMA domain, OpenMP threads inside it
+   * - CUDA (with or without MPI)
+     - ``fluxos_cuda``
+     - GPU nodes; one process per GPU, one or several nodes
+
+MPI and GPU runs give the same results as the OpenMP build (see :doc:`Build`
+for the accuracy on fine grids). For the regular mesh, the grid is cut into
+strips of whole columns, one per process or GPU; see `Domain Decomposition`_
+below.
 
 Building for HPC
 ----------------
@@ -22,146 +40,128 @@ Building for HPC
 Prerequisites
 ^^^^^^^^^^^^^
 
-* MPI implementation (OpenMPI, MPICH, or Intel MPI)
-* OpenMP-enabled compiler (GCC 7+, Intel C++ 18+, or Clang 8+)
-* Armadillo 9.9+
-* CMake 3.10+
-* HDF5 (optional, for parallel output)
+* MPI implementation (Open MPI, MPICH, or Intel MPI)
+* C++17 compiler with OpenMP (GCC 7+, Intel C++ 18+, or Clang 8+)
+* Armadillo 9.9+, HDF5, CMake 3.18+
+* CUDA Toolkit 11+ for GPU builds
 
 Build Commands
 ^^^^^^^^^^^^^^
 
-.. code-block:: bash
-
-   # Create build directory
-   mkdir build && cd build
-
-   # Configure with MPI support
-   cmake -DMODE_release=ON -DUSE_MPI=ON ..
-
-   # Build
-   make -j8
-
-   # The executable will be: build/bin/fluxos_mpi
-
-**With CUDA GPU acceleration:**
+Compile on a node of the type that will run the model (release builds use
+``-march=native``), for example inside a short interactive job.
 
 .. code-block:: bash
 
-   cmake -DMODE_release=ON -DUSE_MPI=ON -DUSE_CUDA=ON ..
-   make -j8
+   # CPU nodes: MPI + OpenMP  ->  build_mpi/bin/fluxos_mpi
+   cmake -S . -B build_mpi -DMODE_release=ON -DUSE_MPI=ON
+   cmake --build build_mpi -j 16
 
-**With triangular mesh + GPU + MPI:**
+   # GPU nodes: CUDA + MPI (runs on 1 to N GPUs)  ->  build_gpu_mpi/bin/fluxos_cuda
+   # 80 = A100; use your GPU's compute capability (90 = H100, 86 = A40/RTX 30xx)
+   cmake -S . -B build_gpu_mpi -DMODE_release=ON -DUSE_MPI=ON -DUSE_CUDA=ON \
+         -DCMAKE_CUDA_ARCHITECTURES=80
+   cmake --build build_gpu_mpi -j 16
+
+For module-based HPC systems, load a consistent tool chain first. Names
+differ between sites; on EasyBuild systems such as Deucalion:
 
 .. code-block:: bash
 
-   cmake -DMODE_release=ON -DUSE_MPI=ON -DUSE_CUDA=ON ..
-   make -j8
+   module purge
+   module load foss/2023a CUDA/12.1.1 Armadillo/12.6.2-foss-2023a \
+               HDF5/1.14.0-gompi-2023a CMake/3.31.8-GCCcore-12.3.0
 
-For module-based HPC systems:
-
-.. code-block:: bash
-
-   # Load required modules (adjust for your system)
-   module load gcc/11.2.0
-   module load openmpi/4.1.1
-   module load armadillo/11.0
-   module load cmake/3.20
-
-   # Build
-   mkdir build && cd build
-   cmake -DMODE_release=ON -DUSE_MPI=ON ..
-   make -j8
+Use the same modules in the job script that runs the model.
+``supporting_scripts/3_HPC_benchmark/build_deucalion.sh`` builds both
+executables this way.
 
 Running on HPC Clusters
 -----------------------
 
-SLURM Job Script
-^^^^^^^^^^^^^^^^
+SLURM Job Script (CPU nodes)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Example SLURM script for running FLUXOS on a cluster:
+One MPI process per NUMA domain (about 32 cores) with OpenMP threads inside
+it was the fastest layout in our tests: on a 128-core node, 4 processes × 32
+threads ran 2.5–3.6× faster than 1 process × 128 threads.
 
 .. code-block:: bash
 
    #!/bin/bash
    #SBATCH --job-name=fluxos_mpi
    #SBATCH --output=fluxos_%j.out
-   #SBATCH --error=fluxos_%j.err
-   #SBATCH --nodes=4
-   #SBATCH --ntasks-per-node=32
-   #SBATCH --cpus-per-task=2
+   #SBATCH --nodes=2
+   #SBATCH --ntasks-per-node=4        # one per NUMA domain
+   #SBATCH --cpus-per-task=32         # cores per node / tasks per node
    #SBATCH --time=24:00:00
    #SBATCH --partition=compute
    #SBATCH --account=your_account
 
-   # Load modules
    module purge
-   module load gcc/11.2.0
-   module load openmpi/4.1.1
-   module load armadillo/11.0
+   module load foss/2023a Armadillo/12.6.2-foss-2023a HDF5/1.14.0-gompi-2023a
 
-   # Set OpenMP threads per MPI task
    export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}
    export OMP_PROC_BIND=close
    export OMP_PLACES=cores
 
-   # Run FLUXOS
-   srun --mpi=pmix ./build/bin/fluxos_mpi ./input/modset.json
+   srun --cpu-bind=cores ./build_mpi/bin/fluxos_mpi Working_example/modset.json
 
 SLURM GPU Job Script
 ^^^^^^^^^^^^^^^^^^^^
 
-Example SLURM script for GPU-accelerated runs:
+One MPI process per GPU. Process *i* of a node uses GPU *i* of that node
+(``FLUXOS_GPU_DEVICE`` overrides it). Below about 20 M cells use one GPU
+(``--ntasks-per-node=1 --gres=gpu:1``): more GPUs are slower on small grids.
 
 .. code-block:: bash
 
    #!/bin/bash
    #SBATCH --job-name=fluxos_gpu
    #SBATCH --output=fluxos_%j.out
-   #SBATCH --error=fluxos_%j.err
-   #SBATCH --nodes=2
-   #SBATCH --ntasks-per-node=4
+   #SBATCH --nodes=1                  # 2+ nodes for more GPUs
+   #SBATCH --ntasks-per-node=4        # = GPUs per node
    #SBATCH --gres=gpu:4
    #SBATCH --cpus-per-task=8
-   #SBATCH --time=24:00:00
+   #SBATCH --time=04:00:00
    #SBATCH --partition=gpu
+   #SBATCH --account=your_account
 
-   # Load modules
    module purge
-   module load gcc/11.2.0
-   module load cuda/11.8
-   module load openmpi/4.1.1
-   module load armadillo/11.0
+   module load foss/2023a CUDA/12.1.1 Armadillo/12.6.2-foss-2023a HDF5/1.14.0-gompi-2023a
 
-   export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}
-
-   # Run (each MPI rank uses one GPU; the CUDA+MPI binary is fluxos_cuda)
-   srun --gpus-per-task=1 ./build/bin/fluxos_cuda ./input/modset.json
+   srun --gpus-per-task=1 --cpu-bind=cores ./build_gpu_mpi/bin/fluxos_cuda Working_example/modset.json
 
 PBS Job Script
 ^^^^^^^^^^^^^^
-
-Example PBS script:
 
 .. code-block:: bash
 
    #!/bin/bash
    #PBS -N fluxos_mpi
-   #PBS -l nodes=4:ppn=32
+   #PBS -l select=2:ncpus=128:mpiprocs=4:ompthreads=32
    #PBS -l walltime=24:00:00
    #PBS -q batch
 
    cd $PBS_O_WORKDIR
+   module load gcc openmpi armadillo hdf5
 
-   # Load modules
-   module load gcc openmpi armadillo
-
-   # Set OpenMP threads
-   export OMP_NUM_THREADS=2
+   export OMP_NUM_THREADS=32
    export OMP_PROC_BIND=close
+   export OMP_PLACES=cores
 
-   # Run
-   mpirun -np 128 ./build/bin/fluxos_mpi ./input/modset.json
+   # 2 nodes x 4 processes
+   mpirun -np 8 --map-by ppr:4:node:PE=32 ./build_mpi/bin/fluxos_mpi Working_example/modset.json
+
+Benchmark kit
+^^^^^^^^^^^^^
+
+``supporting_scripts/3_HPC_benchmark/`` holds the scripts behind the numbers
+below: ``make_cases.py`` resamples a case to finer grids, the
+``bench_gpu_*.sbatch`` jobs time every mode on one GPU node, and
+``compare_outputs.py`` compares two result folders. Every run ends with a
+``Performance:`` line (steps, wall time, output time, cell updates per
+second, active tiles).
 
 Measured Performance and Choosing a Mode
 ----------------------------------------
@@ -386,8 +386,9 @@ For optimal OpenMP performance:
    export OMP_PROC_BIND=close
    export OMP_PLACES=cores
 
-   # Set number of threads (typically 2-4 for hybrid)
-   export OMP_NUM_THREADS=2
+   # Threads per MPI process: the cores of one NUMA domain (e.g. 32 on a
+   # 128-core AMD EPYC node with 4 processes per node)
+   export OMP_NUM_THREADS=32
 
 MPI Settings
 ^^^^^^^^^^^^
@@ -414,12 +415,15 @@ Memory Considerations
 
 * Each MPI process allocates memory for its local subdomain plus ghost cells
 * For very large domains, ensure sufficient memory per node
-* Consider using fewer MPI processes with more OpenMP threads to reduce memory overhead
+* Rank 0 holds the full grid while reading the inputs, so give it enough memory
+* On GPUs each strip must fit in the GPU memory (the 92 M-cell test grid ran
+  on a single 80 GB A100); split bigger grids over more GPUs
 
 Parallel Output
 ---------------
 
-Every rank formats the wet cells of its own strip and all ranks write their
+Every rank formats the wet cells of its own strip (in parallel over its
+OpenMP threads) and all ranks write their
 blocks of the same ``<time>.txt`` file in parallel (MPI-IO, offsets from an
 exclusive prefix sum). Strips are whole columns and the file lists cells
 column by column, so the file is **identical** to the one of a serial run:
@@ -487,7 +491,7 @@ Best Practices
 
 1. **Start small**: Test with few MPI processes before scaling up
 2. **Monitor load balance**: Ensure all processes finish at similar times
-3. **Use hybrid mode**: Typically 2-4 OpenMP threads per MPI process works best
-4. **Check I/O**: Parallel I/O may become a bottleneck for frequent output
+3. **Use hybrid mode**: one MPI process per NUMA domain, OpenMP threads inside it; on GPU nodes one process per GPU
+4. **Check I/O**: the ``output`` time in the ``Performance:`` line shows what writing costs; keep ``PRINT_STEP`` coarse on fine grids
 5. **Verify results**: Compare small-domain results with serial version
 6. **Use restart files**: For long simulations, implement checkpoint/restart

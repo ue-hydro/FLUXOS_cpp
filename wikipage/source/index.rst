@@ -13,8 +13,8 @@ Key Features
 * **Unstructured Triangular Mesh** — edge-based finite volume solver with rotated Roe/HLL flux, MUSCL + Barth–Jespersen limiter, and hydrostatic reconstruction
 * **Solute Transport** — advection–dispersion–reaction equation for contaminant tracking
 * **Adaptive Time Stepping** — CFL-based automatic time-step control
-* **CUDA GPU Acceleration** — full GPU offloading for both regular and triangular mesh solvers
-* **Parallel Computing** — hybrid MPI+OpenMP for HPC clusters
+* **CUDA GPU Acceleration** — full GPU offloading for both regular and triangular mesh solvers; one or several GPUs (one MPI process per GPU)
+* **Parallel Computing** — OpenMP, MPI+OpenMP and multi-GPU runs give the same results; exact dry-tile skipping and dynamic load balancing (see :doc:`Version2`)
 * **Wetting/Drying** — robust handling of dynamic wet/dry fronts
 * **Template-driven preprocessing** — one editable Python template produces the DEM (``.asc``), Gmsh mesh (``.msh``), and ``modset.json`` in a single run, plus an HTML configuration report (``supporting_scripts/1_Model_Config/``)
 * **Template-driven post-processing** — a second template streams simulation output into an HTML flood-statistics report (time-series, max-inundation map, ARR-2019 hazard, depth histogram); the same folder hosts ``fluxos_viewer.py`` for KML / WebGL / MP4 exports (``supporting_scripts/2_Read_Outputs/``)
@@ -28,7 +28,7 @@ All paths below assume you have cloned the repository:
 
 .. code-block:: bash
 
-   git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
 
 **1. Build and run inside a container**

@@ -296,7 +296,7 @@
 
                 <pre style="font-size: 0.95rem; padding: 20px;">
 <span class="comment"># Clone the FLUXOS source</span>
-git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
 
 <span class="comment"># Enter the repo — all container recipes, Python scripts and sample</span>
 <span class="comment"># inputs are referenced relative to this directory.</span>
@@ -960,7 +960,7 @@ sudo apt install nlohmann-json3-dev
                     <div style="max-width: 900px;">
                         <pre style="font-size: 1rem; padding: 30px; margin-bottom: 20px;">
 <span class="comment"># Quick start: clone, build, run (native — Linux / macOS / WSL bash)</span>
-git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
 cd FLUXOS_cpp
 mkdir build
 cd build
@@ -971,7 +971,7 @@ cd ..
                         <pre style="font-size: 1rem; padding: 30px; margin-bottom: 20px;">
 <span class="comment"># Quick start: containerized (no host dependencies)</span>
 <span class="comment"># Linux / macOS / WSL bash, OR Windows PowerShell — works as-is in both:</span>
-git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
 cd FLUXOS_cpp
 docker compose -f containers/docker-compose.yml build
 docker compose -f containers/docker-compose.yml run --rm fluxos \

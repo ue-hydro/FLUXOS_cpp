@@ -55,18 +55,21 @@ Building with CUDA
 
 .. code-block:: bash
 
-   # Standard CUDA build (regular mesh)
-   mkdir build && cd build
-   cmake -DMODE_release=ON -DUSE_CUDA=ON ..
-   make -j$(nproc)
+   # One GPU  ->  build_gpu/bin/fluxos_cuda (regular and triangular mesh)
+   cmake -S . -B build_gpu -DMODE_release=ON -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80
+   cmake --build build_gpu -j 8
 
-   # CUDA with triangular mesh
-   cmake -DMODE_release=ON -DUSE_CUDA=ON ..
-   make -j$(nproc)
+   # One or several GPUs (one MPI process per GPU)  ->  build_gpu_mpi/bin/fluxos_cuda
+   cmake -S . -B build_gpu_mpi -DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON \
+         -DCMAKE_CUDA_ARCHITECTURES=80
+   cmake --build build_gpu_mpi -j 8
 
-   # Full-feature build
-   cmake -DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON ..
-   make -j$(nproc)
+   # run
+   ./build_gpu/bin/fluxos_cuda Working_example/modset.json
+   mpirun -np 4 ./build_gpu_mpi/bin/fluxos_cuda Working_example/modset.json   # 4 GPUs
+
+Without ``-DCMAKE_CUDA_ARCHITECTURES`` the build compiles for 70, 75, 80, 86,
+89 and 90, which works everywhere but compiles slower.
 
 Build options: ``-DFLUXOS_CUDA_FAST_MATH=ON`` enables ``--use_fast_math``
 (off by default: it changes the rounding of square roots, divisions and

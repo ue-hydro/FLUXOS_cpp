@@ -18,7 +18,7 @@ For users familiar with Linux development:
                         nlohmann-json3-dev libhdf5-dev
 
    # Clone and build
-   git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
    mkdir build && cd build
    cmake -DMODE_release=ON ..
@@ -169,10 +169,11 @@ On HPC systems with environment modules:
    module load openmpi/4.1.1
 
    # Clone repository
-   git clone https://github.com/ue-hydro/FLUXOS_cpp.git
+   git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
    cd FLUXOS_cpp
 
-   # Build with MPI support
+   # Build with MPI support (add -DUSE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80
+   # on GPU nodes; see the HPC page)
    mkdir build && cd build
    cmake -DMODE_release=ON -DUSE_MPI=ON ..
    make -j8
@@ -190,27 +191,27 @@ Running FLUXOS
    # Run
    ./build/bin/fluxos ./input/modset.json
 
-**MPI Execution (Workstation)**
+**MPI+OpenMP Execution**
 
 .. code-block:: bash
 
-   # Run with 4 MPI processes
+   # 4 MPI processes x 4 OpenMP threads (a 16-core workstation)
+   export OMP_NUM_THREADS=4
    mpirun -np 4 ./build/bin/fluxos_mpi ./input/modset.json
 
-**MPI+OpenMP Hybrid Execution**
+**GPU Execution** (build with ``-DUSE_CUDA=ON``, see :doc:`CUDA`)
 
 .. code-block:: bash
 
-   # 4 MPI processes, 2 OpenMP threads each
-   export OMP_NUM_THREADS=2
-   mpirun -np 4 ./build/bin/fluxos_mpi ./input/modset.json
+   ./build_gpu/bin/fluxos_cuda ./input/modset.json            # one GPU
+   mpirun -np 2 ./build_gpu_mpi/bin/fluxos_cuda ./input/modset.json  # 2 GPUs (CUDA+MPI build)
 
 **HPC Cluster (SLURM)**
 
 .. code-block:: bash
 
-   # Submit job
-   sbatch scripts/run_fluxos_hpc.slurm
+   # Submit a job script written from the templates in the HPC page
+   sbatch fluxos_job.sbatch
 
    # Check status
    squeue -u $USER
@@ -304,7 +305,7 @@ Performance Tips
 
 2. **Bind threads to cores**: Set ``OMP_PROC_BIND=close`` and ``OMP_PLACES=cores``
 
-3. **Balance MPI/OpenMP**: For hybrid runs, use 2-4 OpenMP threads per MPI process
+3. **Balance MPI/OpenMP**: one MPI process per NUMA domain (or per socket), OpenMP threads for its cores; see :doc:`HPC` for measured timings
 
 4. **Monitor resource usage**: Use ``htop`` or ``top`` to verify all cores are utilized
 

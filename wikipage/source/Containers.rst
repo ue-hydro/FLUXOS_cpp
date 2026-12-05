@@ -183,8 +183,11 @@ filesystem:
    cd /src
    ./bin/fluxos Working_example/modset_trimesh.json
 
-For CUDA GPU builds, add ``-DUSE_CUDA=ON``; for MPI, add ``-DUSE_MPI=ON`` and
-invoke with ``mpirun -n <N>``. See :doc:`HPC` for SLURM submission templates.
+For CUDA GPU builds, add ``-DUSE_CUDA=ON`` (and
+``-DCMAKE_CUDA_ARCHITECTURES=<cc>`` for your GPU, e.g. 80 for A100); the
+executable is ``fluxos_cuda``. For MPI, add ``-DUSE_MPI=ON`` (executable
+``fluxos_mpi``, or ``fluxos_cuda`` with one MPI process per GPU) and invoke
+with ``mpirun -n <N>``. See :doc:`HPC` for SLURM submission templates.
 
 Container build flags (summary)
 -------------------------------
@@ -206,7 +209,7 @@ apply here. Common combinations:
      - ``-DMODE_release=ON -DUSE_MPI=ON``
    * - CUDA GPU
      - ``-DMODE_release=ON -DUSE_CUDA=ON``
-   * - Full hybrid (GPU + MPI + triangular)
+   * - Several GPUs (CUDA + MPI)
      - ``-DMODE_release=ON -DUSE_CUDA=ON -DUSE_MPI=ON``
 
 Always include

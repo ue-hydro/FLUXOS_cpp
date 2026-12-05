@@ -19,6 +19,15 @@ advection–dispersion transport.
 
 ## Quick start
 
+The current version is **version 2** (branch `version_2`: MPI and multi-GPU
+for the regular mesh, dry-tile skipping, load balancing; see
+[What's new](wikipage/source/Version2.rst)):
+
+```bash
+git clone -b version_2 https://github.com/ue-hydro/FLUXOS_cpp.git
+cd FLUXOS_cpp
+```
+
 Three ways to build FLUXOS, in order of friction:
 
 **1. Docker (zero host dependencies)** — see [`in_a_nutshell/2_How_to_Compile_and_Run_FLUXOS.html`](in_a_nutshell/2_How_to_Compile_and_Run_FLUXOS.html)
@@ -143,19 +152,14 @@ and MT3DMS.
 
 ## Branches
 
-**Active**
-* `main` — primary branch with latest verified updates
-* `development` — integration branch for verifying feature branches before merging with main
-* `supporting_scripts` — feature branch for Python / MATLAB preprocessing and analysis scripts
+* `version_2` — current version: MPI and multi-GPU regular-mesh solver, dry-tile skipping, load balancing, water-level boundary, Manning friction ([what's new](wikipage/source/Version2.rst))
+* `master` — version 1
+* `develop`, `develop_soil` — earlier development branches
 
-**Archived**
-* `adesolver`, `adesolver_wintra` — earlier feature branches, merged into main
-
-If you have a local clone from before the `master → main` rename:
+Switch an existing clone to version 2:
 ```
-git branch -m master main
-git fetch -p origin
-git branch -u origin/main main
+git fetch origin
+git switch version_2
 ```
 
 ## Reading material

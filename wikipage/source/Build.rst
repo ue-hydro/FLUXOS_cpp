@@ -130,8 +130,9 @@ What to expect (regular mesh):
   and on the CPU the strips are rebalanced during the run so every process
   gets a similar share of the wet area (see :doc:`HPC`). On GPUs the
   rebalancing is off by default: moving the strips costs more than it saves. Use at most one process
-  per 2 grid columns; for small grids (under ~1 million cells) one process or
-  one GPU is fastest.
+  per 2 grid columns. On CPUs one process per NUMA domain (about 32 cores)
+  is fastest; on GPUs use one GPU up to about 20 M cells and 2–4 GPUs above
+  that or when most of the domain is wet (measured timings in :doc:`HPC`).
 * At the end of the run FLUXOS prints a ``Performance:`` line (steps, wall
   time, cell updates per second, active tiles); use it to compare modes.
 * Triangular meshes: use OpenMP or one GPU. They also run under MPI, but

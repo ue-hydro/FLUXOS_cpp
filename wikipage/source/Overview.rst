@@ -43,9 +43,9 @@ Key Capabilities
    * - **Time Stepping**
      - Adaptive time stepping based on CFL (Courant-Friedrichs-Lewy) condition; inradius-based CFL for triangular meshes
    * - **GPU Acceleration**
-     - CUDA GPU offloading for both regular and triangular mesh solvers with 1-thread-per-cell/edge kernel design
+     - CUDA GPU offloading for both regular and triangular mesh solvers; one or several GPUs (one MPI process per GPU) for the regular mesh
    * - **Parallel Computing**
-     - Hybrid MPI+OpenMP for HPC clusters, OpenMP for workstations; METIS graph partitioning for unstructured mesh decomposition
+     - OpenMP for workstations, MPI+OpenMP for clusters, with identical results; exact dry-tile skipping and dynamic load balancing; METIS graph partitioning for unstructured mesh decomposition
    * - **Boundary Conditions**
      - Dirichlet, Neumann, and internal weir boundary conditions; tag-based boundary conditions for triangular meshes (wall, outflow)
    * - **Output Formats**
@@ -83,67 +83,52 @@ FLUXOS is optimized for high-performance computing:
 
 **CUDA GPU Acceleration**
 
-* Full GPU offloading of hydrodynamics and ADE solvers
-* Regular mesh: Cartesian 2D thread grid (1 thread per cell)
+* Full GPU offloading of the hydrodynamics; the regular-mesh CPU and GPU code
+  share one solver core and agree to about 1e-11 m on grids of 2.5 m and coarser
+* Regular mesh: one or several GPUs, one MPI process per GPU, ghost columns
+  exchanged between GPUs every step; 1, 2 and 4 GPUs give identical results
 * Triangular mesh: 1D thread indexing with 7 specialized kernels (wet/dry, gradient, limiter, edge flux, accumulate, update, Courant)
-* Race-free flux accumulation via ``atomicAdd``
-* Block-level parallel reduction for global CFL computation
-* Typical speedup: 10-50x over single-core CPU for large domains
+* On a node with 4 A100 GPUs, one GPU ran about 5× faster than all 128 CPU
+  cores on a typical flood and about 27× faster on an all-wet domain
 
 **Shared-Memory Parallelism (OpenMP)**
 
 * Multi-threaded execution on multi-core workstations
-* Automatic load balancing with static scheduling
-* Loop collapse optimization for nested iterations
+* Regular mesh: 32×8 tiles; dry tiles that cannot get wet are skipped exactly
 * Edge-parallel and cell-parallel loops for triangular mesh
 
 **Distributed-Memory Parallelism (MPI)**
 
-* Regular mesh: 2D Cartesian domain decomposition with ghost cell exchange
+* Regular mesh: strips of whole columns with ghost-column exchange, strips
+  rebalanced by wet area during the run, parallel MPI-IO output identical to
+  a serial run
 * Triangular mesh: graph-based partitioning (METIS optional, naive block fallback)
 * Halo exchange for unstructured mesh neighbor cells
-* Scalable to hundreds of processors on HPC clusters
 
-**Hybrid MPI+OpenMP+CUDA**
-
-* Combines distributed, shared memory, and GPU parallelism
-* Optimal for modern HPC architectures with GPU nodes
-* Reduces memory overhead compared to pure MPI
-
-Scalability Guidelines
-----------------------
-
-The following table provides recommended configurations based on domain size:
+Choosing a Parallel Mode
+------------------------
 
 .. list-table::
-   :widths: 20 20 15 15 30
+   :widths: 30 30 40
    :header-rows: 1
 
-   * - Domain Size
-     - Recommended Mode
-     - MPI Processes
-     - OpenMP Threads
+   * - Domain
+     - Mode
      - Notes
-   * - < 500x500 / < 100K cells
-     - OpenMP or CUDA
-     - 1
-     - 4-8
-     - GPU provides best speedup even at small scale
-   * - 500x500 - 2000x2000
-     - Hybrid or CUDA
-     - 4-16
-     - 2-4
-     - Good balance of communication/computation
-   * - 2000x2000 - 5000x5000
-     - Hybrid+CUDA
-     - 16-64
-     - 2-4
-     - Multi-GPU recommended
-   * - > 5000x5000 / > 1M cells
-     - Hybrid+CUDA
-     - 64-256
-     - 2-4
-     - Large-scale HPC with GPU nodes
+   * - Laptop or workstation, < 5 M cells
+     - OpenMP (``fluxos``)
+     - all cores of one machine
+   * - CPU cluster
+     - MPI + OpenMP (``fluxos_mpi``)
+     - one MPI process per NUMA domain (about 32 cores)
+   * - Any size with a GPU, up to ~20 M cells
+     - CUDA, 1 GPU (``fluxos_cuda``)
+     - fastest for small and medium grids
+   * - > 20 M cells, or mostly wet
+     - CUDA + MPI, 2–4 GPUs per node
+     - one process per GPU; several nodes for bigger grids
+
+Measured timings are in :doc:`HPC`; build and run commands in :doc:`Build`.
 
 Target Environments
 -------------------
