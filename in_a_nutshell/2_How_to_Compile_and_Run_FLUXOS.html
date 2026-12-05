@@ -866,39 +866,28 @@ srun -n 4 --gpus-per-task=1 -c 8 ./build/bin/fluxos_cuda Working_example/modset.
                 <h2>Scalability Guidelines</h2>
             </div>
             <div class="slide-content">
-                <table style="margin-bottom: 25px;">
+                <p style="margin-bottom: 10px;">Measured on one Deucalion node (128 EPYC cores, 4&times; A100 80&nbsp;GB), Alc&aacute;cer flood case, wall-clock seconds:</p>
+                <table style="margin-bottom: 20px;">
                     <tr>
-                        <th>Domain Size</th>
-                        <th>Recommended Configuration</th>
-                        <th>Approx. Cores</th>
+                        <th>Grid</th>
+                        <th>Cells</th>
+                        <th>CPU 1&times;128</th>
+                        <th>CPU 4 MPI&times;32</th>
+                        <th>1 GPU</th>
+                        <th>4 GPUs</th>
                     </tr>
-                    <tr>
-                        <td>&lt; 1,000 &times; 1,000</td>
-                        <td>OpenMP only (single node)</td>
-                        <td>4&ndash;16</td>
-                    </tr>
-                    <tr>
-                        <td>1,000 &ndash; 5,000&sup2;</td>
-                        <td>MPI (4&ndash;16 processes)</td>
-                        <td>16&ndash;64</td>
-                    </tr>
-                    <tr>
-                        <td>5,000 &ndash; 10,000&sup2;</td>
-                        <td>MPI (16&ndash;64 processes)</td>
-                        <td>64&ndash;256</td>
-                    </tr>
-                    <tr>
-                        <td>&gt; 10,000&sup2;</td>
-                        <td>MPI (64+ processes) or CUDA</td>
-                        <td>256+</td>
-                    </tr>
+                    <tr><td>5 m, 30 min</td><td>1.4 M</td><td>&ndash;</td><td>4.7</td><td><strong>1.0</strong></td><td>2.2</td></tr>
+                    <tr><td>2.5 m, 15 min</td><td>5.8 M</td><td>32.9</td><td>10.4</td><td><strong>2.1</strong></td><td>3.2</td></tr>
+                    <tr><td>1.25 m, 8 min</td><td>23 M</td><td>137</td><td>41.9</td><td>8.0</td><td><strong>7.2</strong></td></tr>
+                    <tr><td>0.625 m, 4 min</td><td>92 M</td><td>985</td><td>270</td><td>50.0</td><td><strong>28.8</strong></td></tr>
+                    <tr><td>1.25 m, rain on every cell</td><td>23 M</td><td>&gt; 1200</td><td>945</td><td>35.3</td><td><strong>15.1</strong></td></tr>
                 </table>
                 <div class="two-column" style="gap: 40px;">
                     <div class="highlight-box success">
-                        <strong>Hybrid MPI+OpenMP:</strong> Use 2&ndash;4 OpenMP threads per MPI process. Example for 64 cores: 16 MPI processes &times; 4 OpenMP threads.
+                        <strong>CPUs:</strong> one MPI rank per ~32 cores (NUMA domain) &mdash; 4&times;32 is 2.5&ndash;3.6&times; faster than 1&times;128 threads. Halving the cell size costs ~8&times; (4&times; cells, 2&times; steps).
                     </div>
                     <div class="highlight-box info">
-                        <strong>GPU alternative:</strong> For domains up to ~10,000&sup2;, a single CUDA-enabled GPU can often match or exceed multi-node MPI performance.
+                        <strong>GPUs:</strong> 1 GPU &asymp; 5&times; a full CPU node on a mostly dry flood, &asymp; 27&times; when everything is wet. Use 1 GPU below ~20 M cells; 2&ndash;4 GPUs for bigger or wetter domains.
                     </div>
                 </div>
             </div>

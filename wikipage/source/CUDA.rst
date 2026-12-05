@@ -6,7 +6,7 @@ This section describes how to build and run FLUXOS with CUDA GPU acceleration fo
 Overview
 --------
 
-FLUXOS supports CUDA GPU acceleration for both regular Cartesian and unstructured triangular mesh solvers. GPU offloading can provide 10-50x speedup over single-core CPU execution for domains with millions of cells.
+FLUXOS supports CUDA GPU acceleration for both regular Cartesian and unstructured triangular mesh solvers. On a Deucalion node one A100 GPU ran a typical, mostly dry flood about 5× faster than all 128 CPU cores of the node, and an all-wet domain about 27× faster (see :doc:`HPC` for the measured table).
 
 **Supported GPU operations:**
 
@@ -172,36 +172,51 @@ Performance Guidelines
 3. **Batch chemical species**: Process all species in sequence on GPU before transferring back
 4. **Use pinned memory**: For large domains, pinned (page-locked) host memory improves transfer speed
 
-**Expected speedup factors:**
+**Measured on one Deucalion node** (A100 80 GB GPUs against 128 EPYC 7742
+cores, wall-clock seconds; full table in :doc:`HPC`):
 
 .. list-table::
-   :widths: 25 25 25 25
+   :widths: 28 14 18 13 13 14
    :header-rows: 1
 
-   * - Domain Size
-     - CPU (OpenMP 8T)
-     - GPU (RTX 3090)
-     - Speedup
-   * - 500x500
-     - 1x
-     - 3-5x
-     - Moderate
-   * - 2000x2000
-     - 1x
-     - 10-20x
-     - Good
-   * - 5000x5000
-     - 1x
-     - 20-40x
-     - Excellent
-   * - 10000x10000
-     - 1x
-     - 30-50x
-     - Excellent
+   * - Case
+     - Cells
+     - CPU 4 MPI × 32
+     - 1 GPU
+     - 2 GPUs
+     - 4 GPUs
+   * - 5 m flood, 30 min
+     - 1.4 M
+     - 4.7
+     - **1.0**
+     - 1.9
+     - 2.2
+   * - 1.25 m flood, 8 min
+     - 23 M
+     - 41.9
+     - 8.0
+     - –
+     - **7.2**
+   * - 0.625 m flood, 4 min
+     - 92 M
+     - 270
+     - 50.0
+     - –
+     - **28.8**
+   * - 1.25 m all-wet rain, 4 min
+     - 23 M
+     - 945
+     - 35.3
+     - 23.1
+     - **15.1**
 
 .. note::
 
-   Actual speedup depends on GPU model, domain complexity, and wet fraction. Domains with large dry regions may show lower speedup due to early-exit optimizations in the CPU code.
+   The speed-up depends mostly on how much of the domain is wet. Both the CPU
+   and the GPU code skip dry 32×8 tiles exactly, so on a mostly dry flood the
+   GPU is about 5× a full CPU node, and on an all-wet domain about 27×. Use one
+   GPU below about 20 M cells: more GPUs are slower there because of the
+   per-step halo exchange.
 
 Multi-GPU with MPI
 ------------------

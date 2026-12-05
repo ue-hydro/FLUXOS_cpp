@@ -163,40 +163,115 @@ Example PBS script:
    # Run
    mpirun -np 128 ./build/bin/fluxos_mpi ./input/modset.json
 
-Scalability Guidelines
-----------------------
+Measured Performance and Choosing a Mode
+----------------------------------------
 
-Use this table to select appropriate parallelization for your domain:
+All timings below were measured on **one Deucalion GPU node**: 128 AMD EPYC
+7742 cores and 4 NVIDIA A100 80 GB GPUs (jobs 2296444 and 2296999, December
+2026). The case is the Alcácer do Sal flash flood of the operational forecast,
+with the 20 m DEM resampled to finer grids. Times are total wall-clock seconds,
+including reading the input and writing all results.
 
 .. list-table::
-   :widths: 20 20 15 15 30
+   :widths: 14 12 12 12 12 12 12
    :header-rows: 1
 
-   * - Domain Size
+   * - Grid
+     - Cells
+     - Simulated
+     - CPU 1 rank × 128 threads
+     - CPU 4 MPI × 32 threads
+     - 1 GPU
+     - 4 GPUs
+   * - 20 m
+     - 0.09 M
+     - 3 h
+     - –
+     - 4.8
+     - **1.0**
+     - 2.7
+   * - 5 m
+     - 1.4 M
+     - 30 min
+     - –
+     - 4.7
+     - **1.0**
+     - 2.2
+   * - 2.5 m
+     - 5.8 M
+     - 15 min
+     - 32.9
+     - 10.4
+     - **2.1**
+     - 3.2
+   * - 1.25 m
+     - 23 M
+     - 8 min
+     - 137
+     - 41.9
+     - 8.0
+     - **7.2**
+   * - 0.625 m
+     - 92 M
+     - 4 min
+     - 985
+     - 270 [#oldw]_
+     - 50.0
+     - **28.8**
+   * - 1.25 m, 30 mm/h rain on every cell
+     - 23 M
+     - 4 min
+     - > 1200
+     - 945 [#oldw]_
+     - 35.3
+     - **15.1**
+
+.. [#oldw] Measured with the earlier serial result writer; the parallel writer
+   removes most of the 10–100 s that output took in these runs.
+
+In the flood runs only 2–20 % of the 32×8 tiles are wet, and FLUXOS skips the
+dry tiles exactly. With rain on every cell all tiles are active. The results
+are identical for 1, 2 and 4 GPUs, and GPU and CPU agree to 1e-11 m on the
+grids of 2.5 m and coarser (see :doc:`Build` about the finer grids).
+
+**What the numbers say:**
+
+* **One GPU is about 5× a full 128-core node** on a typical, mostly dry flood,
+  and **about 27× on an all-wet domain** (945 s against 35 s).
+* **Below about 20 M cells use one GPU.** Splitting a small grid over 2 or 4
+  GPUs is slower, because every time step needs a halo exchange and there is
+  little work per GPU.
+* **More GPUs pay off on big or very wet domains:** 1.7× from 1 to 4 GPUs at
+  92 M cells, and 2.3× on the all-wet 23 M-cell case (1, 2 and 4 GPUs: 35.3,
+  23.1 and 15.1 s).
+* **On CPUs use several MPI ranks per node**, about one per 32 cores (one per
+  NUMA domain): 4 × 32 is 2.5–3.6× faster than 1 × 128 threads. Keep
+  load balancing on (the default on CPUs): it cut the 0.625 m run from 380 s to
+  270 s.
+* **Cost grows about 8× each time the cell size is halved**: 4× more cells and
+  2× more time steps, because the time step is proportional to the cell size.
+
+**Choosing a mode:**
+
+.. list-table::
+   :widths: 30 30 40
+   :header-rows: 1
+
+   * - Domain
      - Mode
-     - MPI Procs
-     - OMP Threads
      - Notes
-   * - < 500x500
-     - OpenMP or CUDA
-     - 1
-     - 4-8
-     - Single GPU provides best speedup
-   * - 500x500 - 2000x2000
-     - CUDA or Hybrid
-     - 1-4
-     - 2-4
-     - GPU recommended; MPI for multi-GPU
-   * - 2000x2000 - 5000x5000
-     - Hybrid+CUDA
-     - 4-16
-     - 2-4
-     - Multi-GPU nodes recommended
-   * - > 5000x5000
-     - Hybrid+CUDA
-     - 16-64
-     - 2-4
-     - Large-scale HPC with GPU nodes
+   * - Laptop or workstation, < 5 M cells
+     - OpenMP (``fluxos``)
+     - all cores of one machine
+   * - CPU cluster
+     - MPI + OpenMP (``fluxos_mpi``)
+     - one rank per NUMA domain (e.g. 4 × 32 on a 128-core node); several nodes for very big grids
+   * - Any size with a GPU, up to ~20 M cells
+     - CUDA, 1 GPU (``fluxos_cuda``)
+     - fastest for small and medium grids
+   * - > 20 M cells, or mostly wet (rain on the whole domain)
+     - CUDA + MPI, 2–4 GPUs per node
+     - one rank per GPU; several nodes when one node's GPU memory is too small
 
 **Triangular mesh considerations:**
 
