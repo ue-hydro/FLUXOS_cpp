@@ -35,6 +35,7 @@
 #ifndef GLOBVARH_INCLUDED
 #define GLOBVARH_INCLUDED
 
+#include <limits>
 #include <armadillo>
 #include <memory>
 #include <string>
@@ -84,8 +85,12 @@ public:
     h0= std::unique_ptr<arma::Mat<double>>( new  arma::mat(MROWS,MCOLS,arma::fill::zeros));
     ldry_prev= std::unique_ptr<arma::Mat<float>>( new  arma::fmat(MROWS,MCOLS,arma::fill::zeros));
 
-    meteo = std::unique_ptr<arma::Mat<float>>( new  arma::fmat(2000,3));
-    inflow = std::unique_ptr<arma::Mat<float>>( new  arma::fmat(2000,3));
+    // Forcing series: sized from the file by read_meteo / read_inflow
+    // (forcing_table); until then one closing row {+inf, 0, 0} = no forcing.
+    meteo = std::unique_ptr<arma::Mat<float>>( new  arma::fmat(1,3,arma::fill::zeros));
+    inflow = std::unique_ptr<arma::Mat<float>>( new  arma::fmat(1,3,arma::fill::zeros));
+    (*meteo)(0,0) = std::numeric_limits<float>::infinity();
+    (*inflow)(0,0) = std::numeric_limits<float>::infinity();
 
     // Soil infiltration fields: allocated by allocate_soil() only when
     // SOIL_INFILTRATION is enabled (48 bytes per cell saved otherwise).

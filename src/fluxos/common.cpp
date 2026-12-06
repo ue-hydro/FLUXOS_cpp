@@ -194,7 +194,7 @@ bool add_meteo(
 
 
     try{
-        for (a=0;a<=(*ds.meteo).col(0).n_elem;a++){
+        for (a=0;a<(*ds.meteo).col(0).n_elem;a++){
             meteo_rowi = a;
             if ((*ds.meteo).at(a,0) > ds.tim){       
                 break;
@@ -268,7 +268,7 @@ if (!ds.owns_inflow)
     return errflag;
 
 try{
-    for (a=0;a<=(*ds.inflow).col(0).n_elem;a++){
+    for (a=0;a<(*ds.inflow).col(0).n_elem;a++){
         inflow_rowi = a;
         if ((*ds.inflow).at(a,0) > ds.tim){       
             break;

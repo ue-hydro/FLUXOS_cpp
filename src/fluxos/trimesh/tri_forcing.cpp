@@ -39,7 +39,7 @@ bool tri_add_meteo(
 
     try {
         unsigned int meteo_rowi = 0;
-        for (unsigned int a = 0; a <= (*ds.meteo).col(0).n_elem; a++) {
+        for (unsigned int a = 0; a < (*ds.meteo).col(0).n_elem; a++) {
             meteo_rowi = a;
             if ((*ds.meteo).at(a, 0) > ds.tim) {
                 break;
@@ -106,7 +106,7 @@ bool tri_add_inflow(
 
     try {
         unsigned int inflow_rowi = 0;
-        for (unsigned int a = 0; a <= (*ds.inflow).col(0).n_elem; a++) {
+        for (unsigned int a = 0; a < (*ds.inflow).col(0).n_elem; a++) {
             inflow_rowi = a;
             if ((*ds.inflow).at(a, 0) > ds.tim) {
                 break;

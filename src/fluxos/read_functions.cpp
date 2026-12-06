@@ -31,6 +31,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+#include <limits>
 #include <armadillo>
 #include <memory> 
 #include <iostream>
@@ -326,6 +327,25 @@ bool read_geo(
 
 }
 
+// Forcing series (METEO_FILE / INFLOW_FILE) as a table sized from the file:
+// one row per data line (the header line is dropped), at least the 3 columns
+// time, value, concentration, plus one closing row {+inf, 0, 0}.
+// Every lookup takes the first row whose time is later than the model time,
+// so the closing row always ends the search inside the table, and forcing past
+// the end of the series is zero (as with the former zero-padded 2000-row buffer,
+// which any series longer than 1999 rows overran).
+std::unique_ptr<arma::Mat<float>> forcing_table(const arma::mat& file)
+{
+    const arma::uword n = file.n_rows > 0 ? file.n_rows - 1 : 0;
+    const arma::uword nc = std::max<arma::uword>(3, file.n_cols);
+    std::unique_ptr<arma::Mat<float>> t(new arma::fmat(n + 1, nc, arma::fill::zeros));
+    for (arma::uword r = 0; r < n; r++)
+        for (arma::uword c = 0; c < file.n_cols; c++)
+            (*t)(r, c) = static_cast<float>(file(r + 1, c));
+    (*t)(n, 0) = std::numeric_limits<float>::infinity();
+    return t;
+}
+
 float read_meteo(
     GlobVar& ds,
     std::ofstream& logFLUXOSfile)
@@ -342,33 +362,29 @@ float read_meteo(
         return tim;
     }
 
-    // reading qmelt 
+    // reading qmelt
     ds.qmelvtotal  = 0;
-    arma::mat filedataQ; 
+    tim = 0.0;
+    arma::mat filedataQ;
     bool flstatusQ =  filedataQ.load(ds.meteo_file,arma::csv_ascii);
 
     if(flstatusQ == true) {
-        for(a=1;a<filedataQ.col(1).n_elem;a++){ // a == 1 because the first line is the header
+        ds.meteo = forcing_table(filedataQ);
+        for(a=1;a<filedataQ.n_rows;a++){ // a == 1 because the first line is the header
             tmeteo = filedataQ(a,0);  // t melt seconds
             vmeteo = filedataQ(a,1);  // value of melt
-            concflow = filedataQ(a,2);
-
-            (*ds.meteo).at(a,0) = tmeteo;  
-            (*ds.meteo).at(a,1) = vmeteo;
-            (*ds.meteo).at(a,2) = concflow;
-
             ds.qmelvtotal += vmeteo /(1000.*3600.*24.) * (tmeteo - tmeteo_bef);  // input in mm/day
-            
             tmeteo_bef = tmeteo;
+            tim = tmeteo;
         }
-       msg = "Successful loading of METEO file: " + ds.meteo_file;
+       msg = "Successful loading of METEO file: " + ds.meteo_file
+           + " (" + std::to_string(filedataQ.n_rows > 0 ? filedataQ.n_rows - 1 : 0) + " rows)";
     } else{
-       msg = "PROBLEM loading of METEO file: " + ds.meteo_file;       
-    } 
+       msg = "PROBLEM loading of METEO file: " + ds.meteo_file;
+    }
     std::cout << msg  << std::endl;
     logFLUXOSfile << msg + "\n";
-    
-    tim = tmeteo;
+
     return tim;
 }
 
@@ -390,29 +406,21 @@ float read_inflow(
     }
     
     // reading inflow
-
-    arma::mat filedataQ; 
+    tim = 0.0;
+    arma::mat filedataQ;
     bool flstatusQ =  filedataQ.load(ds.inflow_file,arma::csv_ascii);
     if(flstatusQ == true) {
-
-        for(a=1;a<filedataQ.col(1).n_elem;a++){ // a == 1 because the first line is the header
-            tinflows = filedataQ(a,0);  // t melt seconds
-            vinflow = filedataQ(a,1);   // value of melt
-            concflow = filedataQ(a,2);  // concentration
-            (*ds.inflow).at(a-1,0) = tinflows;  
-            (*ds.inflow).at(a-1,1) = vinflow;
-            (*ds.inflow).at(a-1,2) = concflow;
-        
-            tinflows_bef = tinflows;
-        }
-       msg = "Successful loading of INFLOW file: " + ds.inflow_file;
+        ds.inflow = forcing_table(filedataQ);
+        if (filedataQ.n_rows > 1)
+            tim = filedataQ(filedataQ.n_rows - 1, 0);   // last time (s)
+       msg = "Successful loading of INFLOW file: " + ds.inflow_file
+           + " (" + std::to_string(filedataQ.n_rows > 0 ? filedataQ.n_rows - 1 : 0) + " rows)";
     } else{
-       msg = "PROBLEM loading of INFLOW file: " + ds.inflow_file;       
-    } 
+       msg = "PROBLEM loading of INFLOW file: " + ds.inflow_file;
+    }
     std::cout << msg  << std::endl;
     logFLUXOSfile << msg + "\n";
-    
-    tim = tinflows;
+
     return tim;
 }
 

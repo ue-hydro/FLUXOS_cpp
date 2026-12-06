@@ -81,7 +81,7 @@ void halo(CudaMemoryManager& cm, std::vector<double*> d, std::vector<float*> f, 
 unsigned int forcing_row(const arma::Mat<float>& m, double tim)
 {
     unsigned int row = 0;
-    for (unsigned int a = 0; a <= m.col(0).n_elem; a++) {
+    for (unsigned int a = 0; a < m.col(0).n_elem; a++) {
         row = a;
         if (m.at(a, 0) > tim) break;
     }
